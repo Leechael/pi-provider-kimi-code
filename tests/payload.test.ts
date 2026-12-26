@@ -248,6 +248,51 @@ describe("applyKimiPayloadMutations", () => {
     assert.equal(properties.choice.type, undefined);
   });
 
+  it("turns boolean JSON Schema properties into objects Kimi accepts", async () => {
+    // Upstream kimi-code #6858: schemars emits `true` for any-value fields
+    // and `false` for never-matching ones. Kimi rejects non-object property
+    // schemas, so `true` becomes {} and `false` is dropped.
+    const payload: JsonRecord = {
+      messages: [{ role: "user", content: "hi" }],
+      tools: [
+        {
+          type: "function",
+          function: {
+            name: "search",
+            parameters: {
+              type: "object",
+              properties: {
+                extra: true,
+                never: false,
+                nested: {
+                  type: "object",
+                  properties: {
+                    any: true,
+                    none: false,
+                    keep: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      ],
+    };
+
+    await applyKimiPayloadMutations(payload, baseCtx({ api: "openai-completions" }));
+
+    const tools = payload.tools as JsonRecord[];
+    const fn = (tools[0] as JsonRecord).function as JsonRecord;
+    const properties = (fn.parameters as JsonRecord).properties as Record<string, unknown>;
+    assert.deepEqual(properties.extra, {});
+    assert.equal("never" in properties, false);
+    const nested = properties.nested as JsonRecord;
+    const nestedProperties = nested.properties as Record<string, unknown>;
+    assert.deepEqual(nestedProperties.any, {});
+    assert.equal("none" in nestedProperties, false);
+    assert.deepEqual(nestedProperties.keep, { type: "string" });
+  });
+
   it("uploads inline base64 images in anthropic payloads and rewrites source type to 'url'", async () => {
     const upload = async () => "ms://anthropic-id";
     const payload: JsonRecord = {
@@ -1632,8 +1677,18 @@ describe("streamSimpleKimi", () => {
           { apiKey: "test-key" },
         ),
       );
+      await collectAsyncIterable(
+        streamSimpleKimi(
+          streamModel({
+            id: "kimi-for-coding-highspeed",
+            api: "openai-completions" as Api,
+          }),
+          { messages: [] },
+          { apiKey: "test-key" },
+        ),
+      );
       const custom = streamModel({
-        id: "kimi-for-coding-highspeed",
+        id: "k3.1-pro",
         api: "openai-completions" as Api,
       }) as Model<Api> & { compat?: Record<string, unknown> };
       custom.compat = { supportsMidConvoToolAdditions: false, thinkingFormat: "deepseek" };
@@ -1647,7 +1702,9 @@ describe("streamSimpleKimi", () => {
     assert.deepEqual(seen[0]?.compat, {
       supportsStrictMode: false,
       supportsStore: false,
+      supportsReasoningEffort: true,
       maxTokensField: "max_tokens",
+      thinkingFormat: "openai",
       requiresReasoningContentOnAssistantMessages: true,
       supportsMidConvoSystemMessages: true,
       supportsMidConvoToolAdditions: true,
@@ -1655,11 +1712,20 @@ describe("streamSimpleKimi", () => {
     assert.deepEqual(seen[1]?.compat, {
       supportsStrictMode: false,
       supportsStore: false,
+      supportsReasoningEffort: false,
       maxTokensField: "max_tokens",
+      thinkingFormat: "deepseek",
+      supportsMidConvoSystemMessages: true,
+    });
+    assert.deepEqual(seen[2]?.compat, {
+      supportsStrictMode: false,
+      supportsStore: false,
+      supportsReasoningEffort: true,
+      maxTokensField: "max_tokens",
+      thinkingFormat: "deepseek",
       requiresReasoningContentOnAssistantMessages: true,
       supportsMidConvoSystemMessages: true,
       supportsMidConvoToolAdditions: false,
-      thinkingFormat: "deepseek",
     });
   });
 

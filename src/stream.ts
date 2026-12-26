@@ -84,7 +84,7 @@ import {
 } from "./constants.ts";
 import { getKimiProviderHeaders } from "./device.ts";
 import { improveKimiErrorMessage } from "./errors.ts";
-import { type KimiOAuthExtras, getKimiModelMetadata } from "./models.ts";
+import { type KimiOAuthExtras, getKimiModelMetadata, isKimiK3FamilyModel } from "./models.ts";
 import {
   isKimiAuthErrorMessage,
   readStoredOAuthCredential,
@@ -257,6 +257,39 @@ export function mergeKimiRequestHeaders(headers?: HeaderMap): HeaderMap {
   // deleted so the suppression semantics reach pi-ai, which strips null
   // entries (including its own defaults) when building the request.
   return { ...getKimiProviderHeaders(), ...headers };
+}
+
+const KIMI_OPENAI_COMPLETIONS_COMPAT = {
+  supportsStrictMode: false,
+  supportsStore: false,
+  supportsReasoningEffort: false,
+  maxTokensField: "max_tokens",
+  thinkingFormat: "deepseek",
+} as const;
+
+// pi-ai's kimi-coding catalog splits K3-style models (effort levels, mid-convo
+// tool additions, openai thinking format) from kimi-for-coding-highspeed,
+// which 400s on tool-bearing mid-conversation system messages.
+function kimiOpenAICompletionsCompat(
+  modelId: string,
+  supportEfforts: readonly string[] | undefined,
+  existingCompat: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const k3Style =
+    (supportEfforts !== undefined && supportEfforts.length > 0) || isKimiK3FamilyModel(modelId);
+  return {
+    ...KIMI_OPENAI_COMPLETIONS_COMPAT,
+    ...(k3Style
+      ? {
+          supportsReasoningEffort: true,
+          thinkingFormat: "openai",
+          requiresReasoningContentOnAssistantMessages: true,
+          supportsMidConvoToolAdditions: true,
+        }
+      : {}),
+    supportsMidConvoSystemMessages: true,
+    ...existingCompat,
+  };
 }
 
 function streamSimpleForProtocol(
@@ -441,15 +474,11 @@ export function streamSimpleKimi(
               }
             : wireProtocol === "openai"
               ? {
-                  compat: {
-                    supportsStrictMode: false,
-                    supportsStore: false,
-                    maxTokensField: "max_tokens",
-                    requiresReasoningContentOnAssistantMessages: true,
-                    supportsMidConvoSystemMessages: true,
-                    supportsMidConvoToolAdditions: true,
-                    ...existingCompat,
-                  },
+                  compat: kimiOpenAICompletionsCompat(
+                    model.id,
+                    modelConfig.supportEfforts,
+                    existingCompat,
+                  ),
                 }
               : {}),
       } as Model<Api>;

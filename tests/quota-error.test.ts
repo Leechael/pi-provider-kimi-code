@@ -24,6 +24,14 @@ describe("Kimi quota error classification", () => {
     assert.equal(isKimiQuotaExhaustedMessage("exceeded_current_quota_error"), false);
   });
 
+  it("matches a 403 used-up Kimi plan as quota exhaustion", () => {
+    // Upstream kimi-code #6838: a spent subscription returns 403
+    // "You've reached your usage limit", not the 429 quota code.
+    assert.equal(isKimiQuotaExhaustedMessage("403 You've reached your usage limit"), true);
+    assert.equal(isKimiQuotaExhaustedMessage("403 You have reached the Kimi usage limit."), true);
+    assert.equal(isKimiQuotaExhaustedMessage("403 forbidden"), false);
+  });
+
   it("rewrites quota errors into actionable guidance", () => {
     const raw =
       '429 {"error":{"message":"You have exceeded your current quota","type":"exceeded_current_quota_error"}}';
@@ -31,6 +39,22 @@ describe("Kimi quota error classification", () => {
     assert.match(improved, /hard quota limit/);
     assert.match(improved, /\/kimi-settings/);
     assert.match(improved, new RegExp(`Original error: ${raw.slice(0, 20)}`));
+  });
+
+  it("rewrites a 403 used-up plan the same way", () => {
+    const raw = "403 You've reached your usage limit";
+    const improved = improveKimiErrorMessage(raw);
+    assert.match(improved, /hard quota limit/);
+    assert.match(improved, /\/kimi-settings/);
+    assert.match(improved, /Original error: 403 You've reached your usage limit/);
+  });
+
+  it("rewrites a model-window 401 as context overflow, not login failure", () => {
+    const raw = "401 k3-256k supports only 256K context.";
+    const improved = improveKimiErrorMessage(raw);
+    assert.match(improved, /context window is too small/);
+    assert.doesNotMatch(improved, /quota exhausted/);
+    assert.match(improved, /Original error: 401 k3-256k supports only 256K context/);
   });
 
   it("leaves unrelated errors untouched", () => {

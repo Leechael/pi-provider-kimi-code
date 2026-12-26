@@ -80,6 +80,12 @@ export const KIMI_K3_1_PRO_HIGHSPEED_MODEL_ID = "k3.1-pro-highspeed";
 export const KIMI_K3_2_FLASH_MODEL_ID = "k3.2-flash";
 export const KIMI_MODEL_CATALOG_VERSION = 1;
 
+// K3 and its point releases (k3.1-pro, k3.2-flash, kimi-k3.1-pro, …).
+// Matches pi-ai's isKimiK3FamilyId, plus the unprefixed ids /models returns.
+export function isKimiK3FamilyModel(modelId: string): boolean {
+  return /^(?:kimi-)?k3(?:[.-]|$)/.test(modelId);
+}
+
 function resolveModelCost(
   modelId: string,
   modelDisplay?: string,

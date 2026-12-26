@@ -13,6 +13,7 @@ import {
   buildKimiThinkingLevelMap,
   discoverKimiModelMetadata,
   isOfficialKimiModelsUrl,
+  isKimiK3FamilyModel,
   resolveKimiModelConfig,
 } from "../src/models.ts";
 import {
@@ -529,6 +530,19 @@ describe("Kimi model pricing", () => {
     });
 
     assert.deepEqual(updated.cost, { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4 });
+  });
+});
+
+describe("isKimiK3FamilyModel", () => {
+  it("matches K3 ids the catalog and Moonshot both use", () => {
+    assert.equal(isKimiK3FamilyModel("k3"), true);
+    assert.equal(isKimiK3FamilyModel("k3-256k"), true);
+    assert.equal(isKimiK3FamilyModel("k3.1-pro"), true);
+    assert.equal(isKimiK3FamilyModel("k3.1-pro-highspeed"), true);
+    assert.equal(isKimiK3FamilyModel("k3.2-flash"), true);
+    assert.equal(isKimiK3FamilyModel("kimi-k3.1-pro"), true);
+    assert.equal(isKimiK3FamilyModel("kimi-for-coding"), false);
+    assert.equal(isKimiK3FamilyModel("kimi-for-coding-highspeed"), false);
   });
 });
 
@@ -1176,6 +1190,15 @@ describe("isKimiAuthErrorMessage", () => {
       ),
       false,
     );
+  });
+
+  it("does not classify a model-window 401 as an auth failure", () => {
+    // Upstream kimi-code #7269: "k3-256k supports only 256K context" is a
+    // context overflow, not a login failure. Treating it as auth cancelled
+    // compaction and told the user to sign in again.
+    assert.equal(isKimiAuthErrorMessage("401 k3-256k supports only 256K context."), false);
+    assert.equal(isKimiAuthErrorMessage("k3-256k supports only 256k context"), false);
+    assert.equal(isKimiAuthErrorMessage("401 k3 supports only 1M context."), false);
   });
 
   it("does not classify transient or generic errors as auth failures", () => {

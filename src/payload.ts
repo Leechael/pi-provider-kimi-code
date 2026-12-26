@@ -532,8 +532,13 @@ function recurseJsonSchemaPropertyTypes(node: unknown): void {
   if (!isRecord(node)) return;
 
   if (isRecord(node.properties)) {
-    for (const value of Object.values(node.properties)) {
-      normalizeJsonSchemaPropertyTypes(value);
+    // Upstream kimi-code #6858: boolean subschemas are valid JSON Schema
+    // (`true` = any value, `false` = never) but Kimi rejects non-object
+    // property schemas. Treat `true` as {} and drop `false` properties.
+    for (const [name, value] of Object.entries(node.properties)) {
+      if (value === true) node.properties[name] = {};
+      else if (value === false) delete node.properties[name];
+      else normalizeJsonSchemaPropertyTypes(node.properties[name]);
     }
   }
 
