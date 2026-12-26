@@ -1,7 +1,30 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
 
 import { improveKimiErrorMessage, isKimiQuotaExhaustedMessage } from "../src/errors.ts";
+
+function assistantError(errorMessage: string): AssistantMessage {
+  return {
+    role: "assistant",
+    content: [],
+    api: "openai-completions",
+    provider: "kimi-coding",
+    model: "k3-256k",
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "error",
+    errorMessage,
+    timestamp: Date.now(),
+  };
+}
 
 describe("Kimi quota error classification", () => {
   it("matches a 429 carrying exceeded_current_quota_error", () => {
@@ -62,10 +85,26 @@ describe("Kimi quota error classification", () => {
     assert.equal(isKimiQuotaExhaustedMessage("401 You've reached your 5-hour usage limit."), false);
   });
 
+  it("ignores status-like numbers inside embedded JSON bodies", () => {
+    assert.equal(
+      isKimiQuotaExhaustedMessage(
+        '400 {"error":{"message":"You\'ve reached your usage limit","request_id":"req-403"}}',
+      ),
+      false,
+    );
+    assert.equal(
+      isKimiQuotaExhaustedMessage(
+        '500 {"error":{"type":"exceeded_current_quota_error","request_id":"req-429"}}',
+      ),
+      false,
+    );
+  });
+
   it("rewrites quota errors into actionable guidance", () => {
     const raw =
       '429 {"error":{"message":"You have exceeded your current quota","type":"exceeded_current_quota_error"}}';
     const improved = improveKimiErrorMessage(raw);
+    assert.match(improved, /quota exceeded/);
     assert.match(improved, /hard quota limit/);
     assert.match(improved, /\/kimi-settings/);
     assert.match(improved, new RegExp(`Original error: ${raw.slice(0, 20)}`));
@@ -74,6 +113,7 @@ describe("Kimi quota error classification", () => {
   it("rewrites a 403 used-up plan the same way", () => {
     const raw = "403 You've reached your usage limit";
     const improved = improveKimiErrorMessage(raw);
+    assert.match(improved, /quota exceeded/);
     assert.match(improved, /hard quota limit/);
     assert.match(improved, /\/kimi-settings/);
     assert.match(improved, /Original error: 403 You've reached your usage limit/);
@@ -82,8 +122,8 @@ describe("Kimi quota error classification", () => {
   it("rewrites a model-window 401 as context overflow, not login failure", () => {
     const raw = "401 k3-256k supports only 256K context.";
     const improved = improveKimiErrorMessage(raw);
-    assert.match(improved, /context window is too small/);
-    assert.doesNotMatch(improved, /quota exhausted/);
+    assert.match(improved, /exceeds the context window/);
+    assert.doesNotMatch(improved, /quota exceeded/);
     assert.match(improved, /Original error: 401 k3-256k supports only 256K context/);
   });
 
@@ -91,8 +131,29 @@ describe("Kimi quota error classification", () => {
     const raw =
       '401 {"error":{"message":"k3-256k supports only 256K context.","type":"invalid_request_error"}}';
     const improved = improveKimiErrorMessage(raw);
-    assert.match(improved, /context window is too small/);
+    assert.match(improved, /exceeds the context window/);
+    assert.doesNotMatch(improved, /quota exceeded/);
     assert.match(improved, /Original error: 401 /);
+  });
+
+  it("matches pi-ai's overflow and retryability classifiers after rewriting", () => {
+    for (const raw of [
+      "401 k3-256k supports only 256K context.",
+      '401 {"error":{"message":"k3-256k supports only 256K context.","type":"invalid_request_error"}}',
+    ]) {
+      const msg = assistantError(improveKimiErrorMessage(raw));
+      assert.equal(isContextOverflow(msg), true, raw);
+      assert.equal(isRetryableAssistantError(msg), false, raw);
+    }
+
+    for (const raw of [
+      '429 {"error":{"message":"You have exceeded your current quota","type":"exceeded_current_quota_error"}}',
+      "403 You've reached your 5-hour usage limit.",
+      '403 {"error":{"type":"access_terminated_error","message":"You\'ve reached your weekly usage limit."}}',
+    ]) {
+      const msg = assistantError(improveKimiErrorMessage(raw));
+      assert.equal(isRetryableAssistantError(msg), false, raw);
+    }
   });
 
   it("does not rewrite a 401 that mentions a window but is not the overflow sentence", () => {

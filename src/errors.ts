@@ -56,7 +56,9 @@ function parseKimiFlattenedError(raw: unknown): {
   codes: string[];
 } {
   const text = String(raw ?? "");
-  const statusMatch = text.match(/\b(401|403|429)\b/);
+  const jsonStart = text.indexOf("{");
+  const prefix = jsonStart >= 0 ? text.slice(0, jsonStart) : text;
+  const statusMatch = prefix.match(/\b(401|403|429)\b/);
   const status = statusMatch ? Number(statusMatch[1]) : undefined;
   const json = parseEmbeddedJson(text);
   if (json) {
@@ -100,7 +102,7 @@ export function isKimiContextOverflowMessage(message: unknown): boolean {
 export function improveKimiErrorMessage(message: string): string {
   if (isKimiQuotaExhaustedMessage(message)) {
     return (
-      "Kimi Code quota exhausted. This is a hard quota limit, not a " +
+      "Kimi Code quota exceeded. This is a hard quota limit, not a " +
       "transient rate limit — retrying will keep failing until the quota " +
       "window resets. Run /kimi-settings to check your current usage. " +
       `Original error: ${message}`
@@ -108,7 +110,7 @@ export function improveKimiErrorMessage(message: string): string {
   }
   if (isKimiContextOverflowMessage(message)) {
     return (
-      "This Kimi model's context window is too small for the conversation " +
+      "This request exceeds the context window of the selected Kimi model " +
       "— not an authentication failure. Compact the session or switch to a " +
       "larger-window model. " +
       `Original error: ${message}`
