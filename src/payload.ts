@@ -834,11 +834,13 @@ export async function applyKimiPayloadMutations(
   // 5. Spread extra_body into the top-level payload before normalization and
   //    config caps. Top-level fields retain precedence over extra_body.
   let extraBodyHadCap = false;
+  let extraBodyHadThinking = false;
   if (isRecord(payload.extra_body)) {
     const extraBody = payload.extra_body as JsonRecord;
     extraBodyHadCap = ["max_tokens", "max_completion_tokens", "max_output_tokens"].some(
       (key) => typeof extraBody[key] === "number",
     );
+    extraBodyHadThinking = extraBody.thinking !== undefined;
     delete payload.extra_body;
     for (const [key, value] of Object.entries(extraBody)) {
       if (payload[key] === undefined) {
@@ -965,6 +967,16 @@ export async function applyKimiPayloadMutations(
           payload.thinking = thinking;
         }
       }
+    } else if (
+      ctx.api === "openai-completions" &&
+      ctx.modelConfig.supportsThinkingType !== "no" &&
+      !extraBodyHadThinking
+    ) {
+      // pi-ai seeds thinking: { type: "disabled" } for non-effort DeepSeek-style
+      // compat when options.reasoning is omitted. Strip that unrequested toggle
+      // so always-thinking models don't 400 pre-discovery and k3.2-flash keeps
+      // its server default; explicit extra_body.thinking still passes through.
+      delete payload.thinking;
     }
 
     // Preserved-thinking Kimi endpoints require every replayed assistant turn to

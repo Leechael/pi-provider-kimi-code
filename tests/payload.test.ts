@@ -1702,6 +1702,7 @@ describe("streamSimpleKimi", () => {
     assert.deepEqual(seen[0]?.compat, {
       supportsStrictMode: false,
       supportsStore: false,
+      supportsDeveloperRole: false,
       supportsReasoningEffort: true,
       maxTokensField: "max_tokens",
       thinkingFormat: "openai",
@@ -1712,6 +1713,7 @@ describe("streamSimpleKimi", () => {
     assert.deepEqual(seen[1]?.compat, {
       supportsStrictMode: false,
       supportsStore: false,
+      supportsDeveloperRole: false,
       supportsReasoningEffort: false,
       maxTokensField: "max_tokens",
       thinkingFormat: "deepseek",
@@ -1720,6 +1722,7 @@ describe("streamSimpleKimi", () => {
     assert.deepEqual(seen[2]?.compat, {
       supportsStrictMode: false,
       supportsStore: false,
+      supportsDeveloperRole: false,
       supportsReasoningEffort: true,
       maxTokensField: "max_tokens",
       thinkingFormat: "deepseek",
@@ -1784,6 +1787,174 @@ describe("streamSimpleKimi", () => {
     model.wireModelId = "k3.1-pro-alias";
     const payload = await capturePayload(model);
     assert.equal(payload.model, "k3.1-pro-alias");
+  });
+
+  it("does not inject thinking disabled when options.reasoning is omitted on non-effort openai models", async () => {
+    setStoreResolvedKimiConfig({
+      model: defaultModelConfig,
+      modelExtras: {
+        modelCatalogVersion: 1,
+        modelCatalog: {
+          "k3.2-flash": {
+            wireModelId: "k3.2-flash",
+            supportsThinkingType: "both",
+          },
+        },
+      },
+      protocol: "openai",
+      uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
+    });
+
+    const captureWithOptions = async (
+      model: Model<Api>,
+      extraOptions: { reasoning?: ThinkingLevel } = {},
+    ): Promise<JsonRecord> => {
+      let captured: JsonRecord | undefined;
+      await collectAsyncIterable(
+        streamSimpleKimi(
+          model,
+          { messages: [] },
+          {
+            apiKey: "test-key",
+            ...extraOptions,
+            onPayload: (payload) => {
+              captured = payload as JsonRecord;
+              throw new Error("payload captured");
+            },
+          },
+        ),
+      );
+      assert.ok(captured);
+      return captured;
+    };
+
+    const highspeedOmitted = await captureWithOptions(
+      streamModel({ id: "kimi-for-coding-highspeed", api: "openai-completions" as Api }),
+    );
+    assert.equal(highspeedOmitted.thinking, undefined);
+
+    const flashOmitted = await captureWithOptions(
+      streamModel({ id: "k3.2-flash", api: "openai-completions" as Api }),
+    );
+    assert.equal(flashOmitted.thinking, undefined);
+
+    const flashOff = await captureWithOptions(
+      streamModel({ id: "k3.2-flash", api: "openai-completions" as Api }),
+      { reasoning: "off" as ThinkingLevel },
+    );
+    assert.deepEqual(flashOff.thinking, { type: "disabled" });
+
+    const extraBodyPayload: JsonRecord = {
+      messages: [{ role: "user", content: "hi" }],
+      extra_body: { thinking: { type: "disabled" } },
+    };
+    await applyKimiPayloadMutations(
+      extraBodyPayload,
+      baseCtx({
+        api: "openai-completions",
+        modelConfig: { ...defaultModelConfig, supportsThinkingType: "both" },
+      }),
+    );
+    assert.deepEqual(extraBodyPayload.thinking, { type: "disabled" });
+  });
+
+  it("classifies discovered k3.2-flash without supportEfforts as non-K3-style and undiscovered kimi-for-coding as K3-style", async () => {
+    setStoreResolvedKimiConfig({
+      model: defaultModelConfig,
+      modelExtras: {
+        modelCatalogVersion: 1,
+        modelCatalog: {
+          "k3.2-flash": {
+            wireModelId: "k3.2-flash",
+            supportsThinkingType: "both",
+          },
+        },
+      },
+      protocol: "openai",
+      uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
+    });
+    const seen: Array<Model<Api> & { compat?: Record<string, unknown> }> = [];
+    const restore = overrideStreamSimpleForTests("openai", ((model: Model<Api>) => {
+      seen.push(model as Model<Api> & { compat?: Record<string, unknown> });
+      throw new Error("captured model");
+    }) as never);
+    try {
+      await collectAsyncIterable(
+        streamSimpleKimi(
+          streamModel({ id: "k3.2-flash", api: "openai-completions" as Api }),
+          { messages: [] },
+          { apiKey: "test-key" },
+        ),
+      );
+      await collectAsyncIterable(
+        streamSimpleKimi(
+          streamModel({ id: "kimi-for-coding", api: "openai-completions" as Api }),
+          { messages: [] },
+          { apiKey: "test-key" },
+        ),
+      );
+    } finally {
+      restore();
+    }
+    assert.equal(seen[0]?.compat?.supportsReasoningEffort, false);
+    assert.equal(seen[0]?.compat?.thinkingFormat, "deepseek");
+    assert.equal(seen[0]?.compat?.supportsMidConvoToolAdditions, undefined);
+    assert.equal(seen[1]?.compat?.supportsReasoningEffort, true);
+    assert.equal(seen[1]?.compat?.thinkingFormat, "openai");
+    assert.equal(seen[1]?.compat?.supportsMidConvoToolAdditions, true);
+  });
+
+  it("falls back to catalogMetadata wireModelId and protocol when model lacks them", async () => {
+    setStoreResolvedKimiConfig({
+      model: defaultModelConfig,
+      modelExtras: {
+        modelCatalogVersion: 1,
+        modelCatalog: {
+          "k3.1-pro": {
+            wireModelId: "k3.1-pro-catalog-alias",
+            protocol: "responses",
+          },
+        },
+      },
+      protocol: "openai",
+      uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
+    });
+    const seen: Model<Api>[] = [];
+    const restore = overrideStreamSimpleForTests("responses", ((model: Model<Api>) => {
+      seen.push(model);
+      throw new Error("captured model");
+    }) as never);
+    try {
+      await collectAsyncIterable(
+        streamSimpleKimi(
+          streamModel({ id: "k3.1-pro", api: "openai-completions" as Api }),
+          { messages: [] },
+          { apiKey: "test-key" },
+        ),
+      );
+    } finally {
+      restore();
+    }
+    assert.equal(seen[0]?.api, "openai-responses");
+
+    setStoreResolvedKimiConfig({
+      model: defaultModelConfig,
+      modelExtras: {
+        modelCatalogVersion: 1,
+        modelCatalog: {
+          "k3.1-pro": {
+            wireModelId: "k3.1-pro-catalog-alias",
+            protocol: "openai",
+          },
+        },
+      },
+      protocol: "anthropic",
+      uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
+    });
+    const payload = await capturePayload(
+      streamModel({ id: "k3.1-pro", api: "anthropic-messages" as Api }),
+    );
+    assert.equal(payload.model, "k3.1-pro-catalog-alias");
   });
 
   it("does not treat k3.2-flash as K3-style when discovery lists no efforts", async () => {

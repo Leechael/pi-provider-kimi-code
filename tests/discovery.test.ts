@@ -531,6 +531,15 @@ describe("Kimi model pricing", () => {
 
     assert.deepEqual(updated.cost, { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4 });
   });
+
+  it("does not assign K2 highspeed pricing to unknown future K3 highspeed variants", () => {
+    const base = buildKimiModelFromConfig(DEFAULT_KIMI_CODE_CONFIG.model, "k3.9-highspeed");
+    const updated = applyKimiOAuthExtrasToModel(base, {
+      modelDisplay: "Kimi K3.9 Highspeed",
+    });
+
+    assert.deepEqual(updated.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+  });
 });
 
 describe("isKimiK3FamilyModel", () => {

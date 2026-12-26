@@ -100,7 +100,10 @@ function resolveModelCost(
   if (modelId === KIMI_K3_1_PRO_HIGHSPEED_MODEL_ID) return COST_K3_1_PRO_HIGHSPEED;
   if (modelId === KIMI_K3_2_FLASH_MODEL_ID) return COST_ZERO;
   if (modelId === KIMI_CODING_MODEL_ID) return COST_STANDARD;
-  if (modelId === KIMI_CODING_HIGHSPEED_MODEL_ID || /high\s*speed/i.test(modelDisplay ?? "")) {
+  if (
+    modelId === KIMI_CODING_HIGHSPEED_MODEL_ID ||
+    (!isKimiK3FamilyModel(modelId) && /high\s*speed/i.test(modelDisplay ?? ""))
+  ) {
     return COST_HIGH_SPEED;
   }
   return COST_ZERO;
