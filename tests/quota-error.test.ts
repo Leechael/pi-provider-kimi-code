@@ -32,6 +32,36 @@ describe("Kimi quota error classification", () => {
     assert.equal(isKimiQuotaExhaustedMessage("403 forbidden"), false);
   });
 
+  it("matches official 403 usage-limit phrasings, including nested JSON", () => {
+    for (const phrasing of [
+      "You've reached your 5-hour usage limit.",
+      "You've reached your weekly usage limit. Your quota will be refreshed in the next cycle.",
+      "You've reached the Extra Usage limit set for your account by your organization.",
+    ]) {
+      assert.equal(isKimiQuotaExhaustedMessage(`403 ${phrasing}`), true, phrasing);
+      assert.equal(
+        isKimiQuotaExhaustedMessage(
+          `403 {"error":{"type":"access_terminated_error","message":${JSON.stringify(phrasing)}}}`,
+        ),
+        true,
+        phrasing,
+      );
+    }
+  });
+
+  it("matches a 403 carrying exceeded_current_quota_error regardless of wording", () => {
+    assert.equal(
+      isKimiQuotaExhaustedMessage(
+        '403 {"error":{"type":"exceeded_current_quota_error","message":"No quota left."}}',
+      ),
+      true,
+    );
+  });
+
+  it("does not treat a 401 that mentions usage limits as quota exhaustion", () => {
+    assert.equal(isKimiQuotaExhaustedMessage("401 You've reached your 5-hour usage limit."), false);
+  });
+
   it("rewrites quota errors into actionable guidance", () => {
     const raw =
       '429 {"error":{"message":"You have exceeded your current quota","type":"exceeded_current_quota_error"}}';
@@ -55,6 +85,19 @@ describe("Kimi quota error classification", () => {
     assert.match(improved, /context window is too small/);
     assert.doesNotMatch(improved, /quota exhausted/);
     assert.match(improved, /Original error: 401 k3-256k supports only 256K context/);
+  });
+
+  it("rewrites a flattened JSON model-window 401 as context overflow", () => {
+    const raw =
+      '401 {"error":{"message":"k3-256k supports only 256K context.","type":"invalid_request_error"}}';
+    const improved = improveKimiErrorMessage(raw);
+    assert.match(improved, /context window is too small/);
+    assert.match(improved, /Original error: 401 /);
+  });
+
+  it("does not rewrite a 401 that mentions a window but is not the overflow sentence", () => {
+    const raw = "401 k3-256k supports only 256K context. Upgrade your plan to use 1M context.";
+    assert.equal(improveKimiErrorMessage(raw), raw);
   });
 
   it("leaves unrelated errors untouched", () => {

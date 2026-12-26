@@ -276,7 +276,7 @@ function kimiOpenAICompletionsCompat(
   existingCompat: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
   const k3Style =
-    (supportEfforts !== undefined && supportEfforts.length > 0) || isKimiK3FamilyModel(modelId);
+    supportEfforts !== undefined ? supportEfforts.length > 0 : isKimiK3FamilyModel(modelId);
   return {
     ...KIMI_OPENAI_COMPLETIONS_COMPAT,
     ...(k3Style
@@ -414,11 +414,7 @@ export function streamSimpleKimi(
             requestMaxTokens: options?.maxTokens,
             modelConfig,
           });
-          if (
-            typeof wireModelId === "string" &&
-            wireModelId &&
-            nextPayload.model === "kimi-for-coding"
-          ) {
+          if (typeof wireModelId === "string" && wireModelId && nextPayload.model === model.id) {
             nextPayload.model = wireModelId;
           }
         }

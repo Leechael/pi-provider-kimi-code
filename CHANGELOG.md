@@ -4,10 +4,11 @@
 
 ### Fixed
 
-- A Kimi 401 of the form `k3-256k supports only 256K context` is treated as context overflow, not an auth failure. Previously this triggered an OAuth refresh and blocked compaction (upstream kimi-code #7269).
-- A spent Kimi plan that returns HTTP 403 `You've reached your usage limit` is rewritten as hard quota exhaustion, matching the existing 429 `exceeded_current_quota_error` path (upstream kimi-code #6838).
+- A Kimi 401 of the form `k3-256k supports only 256K context` is treated as context overflow, not an auth failure — including the flattened `401 {json}` / `401: {json}` shapes pi-ai actually emits. Extra text (`Upgrade your plan…`) still stays a login failure (upstream kimi-code #7269).
+- A spent Kimi plan is hard quota exhaustion on HTTP 403 usage-limit phrasing **or** `exceeded_current_quota_error` (429 or 403). A 401 that only mentions usage limits stays a login failure (upstream kimi-code #6838).
 - Boolean JSON Schema property schemas (`true` / `false`, as emitted by schemars) are rewritten to `{}` or dropped before the request, so Kimi no longer 400s the whole session (upstream kimi-code #6858).
-- OpenAI-completions `compat` flags now follow pi-ai's K3 vs non-K3 split: K3-family models send `reasoning_effort` and accept mid-conversation tool additions; `kimi-for-coding-highspeed` does not (it 400s on tool-bearing mid-convo system messages).
+- OpenAI-completions `compat` flags now follow pi-ai's K3 vs non-K3 split: K3-family models send `reasoning_effort` and accept mid-conversation tool additions; `kimi-for-coding-highspeed` does not (it 400s on tool-bearing mid-convo system messages). Discovery listing no efforts wins over the K3 id heuristic.
+- Discovered `wireModelId` is rewritten for every selected model, not only `kimi-for-coding`.
 
 ## [0.6.14] - 2026-11-15
 

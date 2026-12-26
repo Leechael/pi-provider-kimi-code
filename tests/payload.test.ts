@@ -1771,6 +1771,47 @@ describe("streamSimpleKimi", () => {
     assert.equal(capturedWithCap.max_completion_tokens, 4096);
   });
 
+  it("rewrites wireModelId for K3-family models, not only kimi-for-coding", async () => {
+    setStoreResolvedKimiConfig({
+      model: defaultModelConfig,
+      protocol: "openai",
+      uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
+    });
+    const model = streamModel({
+      id: "k3.1-pro",
+      api: "openai-completions" as Api,
+    }) as Model<Api> & { wireModelId?: string };
+    model.wireModelId = "k3.1-pro-alias";
+    const payload = await capturePayload(model);
+    assert.equal(payload.model, "k3.1-pro-alias");
+  });
+
+  it("does not treat k3.2-flash as K3-style when discovery lists no efforts", async () => {
+    setStoreResolvedKimiConfig({
+      model: defaultModelConfig,
+      protocol: "openai",
+      uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
+    });
+    const seen: Array<Model<Api> & { compat?: Record<string, unknown> }> = [];
+    const restore = overrideStreamSimpleForTests("openai", ((model: Model<Api>) => {
+      seen.push(model as Model<Api> & { compat?: Record<string, unknown> });
+      throw new Error("captured model");
+    }) as never);
+    try {
+      const flash = streamModel({
+        id: "k3.2-flash",
+        api: "openai-completions" as Api,
+      }) as Model<Api> & { supportEfforts?: string[] };
+      flash.supportEfforts = [];
+      await collectAsyncIterable(streamSimpleKimi(flash, { messages: [] }, { apiKey: "test-key" }));
+    } finally {
+      restore();
+    }
+    assert.equal(seen[0]?.compat?.supportsReasoningEffort, false);
+    assert.equal(seen[0]?.compat?.thinkingFormat, "deepseek");
+    assert.equal(seen[0]?.compat?.supportsMidConvoToolAdditions, undefined);
+  });
+
   it("resolves per-model metadata from modelExtras without leaking kimi-for-coding", async () => {
     setStoreResolvedKimiConfig({
       model: DEFAULT_KIMI_CODE_CONFIG.model,
