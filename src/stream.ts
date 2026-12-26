@@ -22,14 +22,16 @@ type KimiStreamSimple = (
 ) => AssistantMessageEventStream;
 
 // pi 0.80.8 unexported the global streamSimple* functions. Depending on how
-// this module is loaded, the pi-ai root now offers one of three shapes:
+// this module is loaded, the pi-ai root now offers one of four shapes:
 //   - pi extension loader (jiti/Bun): root aliases to the compat entrypoint,
 //     which exposes lazy per-API factories (anthropicMessagesApi et al.)
 //   - pi <=0.79: root only has the legacy streamSimple* globals
-//   - plain Node with pi-ai >=0.80.8 (tests, SDK use): root has neither, but
-//     lazyApi + a dynamic subpath import reaches the same implementation
-// Detect whichever shape is present so the extension loads in all three.
-const piAiRuntime = piAi as unknown as {
+//   - Oh My Pi 19+: root exports the generic streamSimple dispatcher alongside
+//     isBuiltinApi, while the legacy per-API subpaths moved
+//   - plain Node with pi-ai >=0.80.8 (tests, SDK use): root has none of the
+//     above, so lazyApi + a dynamic subpath import reaches the implementation
+// Detect whichever shape is present so the extension loads in all four.
+export type PiAiStreamRuntime = {
   anthropicMessagesApi?: () => { streamSimple: KimiStreamSimple };
   openAICompletionsApi?: () => { streamSimple: KimiStreamSimple };
   openAIResponsesApi?: () => { streamSimple: KimiStreamSimple };
@@ -41,6 +43,8 @@ const piAiRuntime = piAi as unknown as {
   lazyApi?: (load: () => Promise<object>) => { streamSimple: KimiStreamSimple };
 };
 
+const piAiRuntime = piAi as unknown as PiAiStreamRuntime;
+
 // The ./api/* subpath exports only exist on pi-ai >=0.80.8, so a literal
 // specifier would fail type resolution against older pi-ai. Computed
 // specifiers keep the imports invisible to TypeScript; they are only ever
@@ -49,35 +53,46 @@ const anthropicMessagesModule = "@earendil-works/pi-ai/api/anthropic-messages";
 const openAICompletionsModule = "@earendil-works/pi-ai/api/openai-completions";
 const openAIResponsesModule = "@earendil-works/pi-ai/api/openai-responses";
 
-// lazyApi is the last resort; it only exists on pi-ai versions that ship the
-// ./api/* subpath modules. Undefined when none of the three lookup paths
-// resolve (e.g. pi <=0.79 has no responses entry point at all).
-function lazyStreamSimple(load: () => Promise<object>): KimiStreamSimple | undefined {
-  return piAiRuntime.lazyApi?.(load)?.streamSimple;
+export function resolveStreamSimpleImpls(
+  runtime: PiAiStreamRuntime,
+  loaders: Record<KimiWireProtocol, () => Promise<object>> = {
+    openai: () => import(openAICompletionsModule),
+    anthropic: () => import(anthropicMessagesModule),
+    responses: () => import(openAIResponsesModule),
+  },
+): Record<KimiWireProtocol, KimiStreamSimple | undefined> {
+  // lazyApi is the last resort; it only exists on pi-ai versions that ship the
+  // ./api/* subpath modules. Undefined when none of the lookup paths resolve
+  // (e.g. pi <=0.79 has no responses entry point at all).
+  const lazyStreamSimple = (load: () => Promise<object>): KimiStreamSimple | undefined =>
+    runtime.lazyApi?.(load)?.streamSimple;
+
+  // omp exports the generic dispatcher from pi-ai's root and identifies it
+  // with isBuiltinApi. Prefer it there because the legacy per-API subpaths moved.
+  const ompStreamSimple = runtime.isBuiltinApi ? runtime.streamSimple : undefined;
+
+  return {
+    openai:
+      runtime.openAICompletionsApi?.().streamSimple ??
+      runtime.streamSimpleOpenAICompletions ??
+      ompStreamSimple ??
+      lazyStreamSimple(loaders.openai),
+    anthropic:
+      runtime.anthropicMessagesApi?.().streamSimple ??
+      runtime.streamSimpleAnthropic ??
+      ompStreamSimple ??
+      lazyStreamSimple(loaders.anthropic),
+    responses:
+      runtime.openAIResponsesApi?.().streamSimple ??
+      runtime.streamSimpleOpenAIResponses ??
+      ompStreamSimple ??
+      lazyStreamSimple(loaders.responses),
+  };
 }
 
-// omp exports the generic dispatcher from pi-ai's root and identifies it with
-// isBuiltinApi. Prefer it there because the legacy per-API subpaths moved.
-const ompStreamSimple = piAiRuntime.isBuiltinApi ? piAiRuntime.streamSimple : undefined;
-
 // Not readonly: tests swap entries to simulate runtimes missing an API.
-const streamSimpleImpls: Record<KimiWireProtocol, KimiStreamSimple | undefined> = {
-  openai:
-    piAiRuntime.openAICompletionsApi?.().streamSimple ??
-    piAiRuntime.streamSimpleOpenAICompletions ??
-    ompStreamSimple ??
-    lazyStreamSimple(() => import(openAICompletionsModule)),
-  anthropic:
-    piAiRuntime.anthropicMessagesApi?.().streamSimple ??
-    piAiRuntime.streamSimpleAnthropic ??
-    ompStreamSimple ??
-    lazyStreamSimple(() => import(anthropicMessagesModule)),
-  responses:
-    piAiRuntime.openAIResponsesApi?.().streamSimple ??
-    piAiRuntime.streamSimpleOpenAIResponses ??
-    ompStreamSimple ??
-    lazyStreamSimple(() => import(openAIResponsesModule)),
-};
+const streamSimpleImpls: Record<KimiWireProtocol, KimiStreamSimple | undefined> =
+  resolveStreamSimpleImpls(piAiRuntime);
 import {
   DEFAULT_KIMI_CODE_CONFIG,
   type KimiCodeConfig,

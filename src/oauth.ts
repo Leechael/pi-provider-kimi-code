@@ -26,18 +26,29 @@ export interface StoredOAuthCredential {
 
 // pi renamed its auth storage surface in 0.80.8: the exported AuthStorage
 // class (sync get/set under a file lock) was replaced by readStoredCredential
-// for one-off reads, with no exported write path. Detect whichever the host
-// pi provides so the extension keeps loading on both sides of the rename.
-const piAgentRuntime = piAgent as unknown as {
+// for one-off reads, with no exported write path. Oh My Pi 19+ exports both
+// readStoredCredential and an AuthStorage shim backed by agent.db (SQLite,
+// async set()). Detect whichever the host provides so reads and mid-session
+// 401 refresh write-backs work across all three.
+export interface PiAgentAuthRuntime {
   getAgentDir(): string;
   readStoredCredential?(providerId: string): StoredCredential | undefined;
   AuthStorage?: {
     create(): {
       get(provider: string): StoredCredential | undefined;
-      set(provider: string, credential: StoredCredential): void;
+      set(provider: string, credential: StoredCredential): Promise<void> | void;
     };
   };
-};
+}
+
+const piAgentRuntime = piAgent as unknown as PiAgentAuthRuntime;
+
+function isManagedAuthStorageRuntime(runtime: PiAgentAuthRuntime): boolean {
+  return (
+    typeof runtime.readStoredCredential === "function" &&
+    typeof runtime.AuthStorage?.create === "function"
+  );
+}
 
 export function readStoredOAuthCredential(providerId: string): StoredOAuthCredential | null {
   const credential = piAgentRuntime.readStoredCredential
@@ -111,26 +122,37 @@ async function acquireKimiCodeRefreshLock(signal?: AbortSignal): Promise<() => P
   });
 }
 
-interface LockedOAuthCredential {
+export interface LockedOAuthCredential {
   credential: StoredOAuthCredential | null;
-  store(credential: StoredOAuthCredential): void;
+  store(credential: StoredOAuthCredential): Promise<void> | void;
   release(): Promise<void>;
 }
 
-async function lockStoredOAuthCredential(
+export async function lockStoredOAuthCredential(
   providerId: string,
   signal?: AbortSignal,
+  runtime: PiAgentAuthRuntime = piAgentRuntime,
 ): Promise<LockedOAuthCredential> {
   // Hold the same lock Pi uses across the complete read-refresh-write
   // transaction. Kimi rotates refresh tokens, so locking only the write lets
-  // concurrent Pi processes exchange the same token twice.
-  const authPath = join(piAgentRuntime.getAgentDir(), "auth.json");
+  // concurrent Pi/omp processes exchange the same token twice.
+  const authPath = join(runtime.getAgentDir(), "auth.json");
   mkdirSync(dirname(authPath), { recursive: true, mode: 0o700 });
   if (!existsSync(authPath)) {
     writeFileSync(authPath, "{}", { encoding: "utf-8", mode: 0o600 });
     chmodSync(authPath, 0o600);
   }
   const release = await acquireAuthFileLock(authPath, signal);
+  if (isManagedAuthStorageRuntime(runtime)) {
+    const stored = runtime.AuthStorage!.create().get(providerId);
+    return {
+      credential: stored?.type === "oauth" ? (stored as unknown as StoredOAuthCredential) : null,
+      async store(credential) {
+        await runtime.AuthStorage!.create().set(providerId, credential);
+      },
+      release,
+    };
+  }
   let data: Record<string, unknown> = {};
   try {
     const parsed = JSON.parse(readFileSync(authPath, "utf-8")) as unknown;
@@ -758,7 +780,7 @@ export async function refreshKimiAuthToken(
             refresh: kimiCred.refresh_token,
             expires: kimiExpiresMs,
           };
-          locked.store(recovered);
+          await locked.store(recovered);
           return recovered.access;
         }
         refreshed = await refreshAccessToken(kimiCred.refresh_token, { signal: options.signal });
@@ -778,7 +800,7 @@ export async function refreshKimiAuthToken(
           refresh: kimiCredentialAfterRefresh!.refresh_token!,
           expires: peerExpiresMs,
         };
-        locked.store(peerCred);
+        await locked.store(peerCred);
         return peerCred.access;
       }
       kimiLocked.store(refreshed.access_token, refreshed.refresh_token, newExpiresMs);
@@ -789,7 +811,7 @@ export async function refreshKimiAuthToken(
         refresh: refreshed.refresh_token,
         expires: newExpiresMs,
       };
-      locked.store(newCred);
+      await locked.store(newCred);
       return newCred.access;
     }
 

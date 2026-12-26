@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { lock as acquireFileLock } from "proper-lockfile";
 
 import { PROVIDER_ID } from "../src/constants.ts";
+import { lockStoredOAuthCredential, type StoredOAuthCredential } from "../src/oauth.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -341,6 +342,54 @@ describe("Kimi Code credential locking", () => {
       delete process.env.KIMI_OAUTH_HOST;
       delete process.env.KIMI_DISABLE_OAUTH_LOCK;
       f.cleanup();
+    }
+  });
+
+  it("reads and asynchronously writes back through omp's managed AuthStorage shim", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-kimi-omp-auth-"));
+    const db = new Map<string, StoredOAuthCredential>();
+    const initial: StoredOAuthCredential = {
+      type: "oauth",
+      access: "old-access",
+      refresh: "old-refresh",
+      expires: 1000,
+    };
+    db.set(PROVIDER_ID, initial);
+
+    let asyncWriteCompleted = false;
+    const runtime = {
+      getAgentDir: () => dir,
+      readStoredCredential: (providerId: string) => db.get(providerId),
+      AuthStorage: {
+        create: () => ({
+          get: (provider: string) => db.get(provider),
+          set: async (provider: string, credential: { type: string } & Record<string, unknown>) => {
+            await new Promise((resolve) => setTimeout(resolve, 15));
+            db.set(provider, credential as StoredOAuthCredential);
+            asyncWriteCompleted = true;
+          },
+        }),
+      },
+    };
+
+    try {
+      const locked = await lockStoredOAuthCredential(PROVIDER_ID, undefined, runtime);
+      try {
+        assert.deepEqual(locked.credential, initial);
+        const updated: StoredOAuthCredential = {
+          type: "oauth",
+          access: "new-access",
+          refresh: "new-refresh",
+          expires: 9999,
+        };
+        await locked.store(updated);
+        assert.equal(asyncWriteCompleted, true);
+        assert.deepEqual(db.get(PROVIDER_ID), updated);
+      } finally {
+        await locked.release();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

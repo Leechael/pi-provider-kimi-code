@@ -103,7 +103,7 @@ export async function fetchWithAuthRetry(
 
 export function textComponent(text: string) {
   return {
-    render: (width: number) => text.split("\n").map((line) => truncateToWidth(line, width, "…")),
+    render: (width: number) => text.split(/\r?\n/).map((line) => truncateToWidth(line, width, "…")),
     invalidate: () => {},
   };
 }

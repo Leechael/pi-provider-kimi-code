@@ -25,7 +25,7 @@ writeFileSync(
 );
 resetDatasourceCatalogForTests();
 
-function renderText(component: { render: (width: number) => string[] }): string {
+function renderText(component: { render: (width: number) => readonly string[] }): string {
   return component.render(80).join("\n");
 }
 

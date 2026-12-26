@@ -19,6 +19,7 @@
  *   src/stream.ts     — empty-response filter + streamSimpleKimi orchestrator
  */
 
+import * as piAi from "@earendil-works/pi-ai";
 import {
   type ExtensionAPI,
   type ExtensionCommandContext,
@@ -104,11 +105,11 @@ function buildKimiTool(toolName: KimiToolName, config: KimiCodeConfig) {
   return undefined;
 }
 
-function registerConfiguredMoonshotTools(
+async function registerConfiguredMoonshotTools(
   pi: ExtensionAPI,
   config: KimiCodeConfig,
   options: { updateActiveTools: boolean },
-): void {
+): Promise<void> {
   for (const toolName of KIMI_TOOL_NAMES) {
     if (config.tools[toolName].enabled) {
       const tool = buildKimiTool(toolName, config);
@@ -126,7 +127,7 @@ function registerConfiguredMoonshotTools(
       activeTools.delete(toolName);
     }
   }
-  pi.setActiveTools([...activeTools]);
+  await (pi.setActiveTools([...activeTools]) as unknown as Promise<void> | void);
 }
 
 function reloadEffectiveKimiRuntimeConfig(
@@ -158,14 +159,14 @@ function reloadEffectiveKimiRuntimeConfig(
   return config;
 }
 
-function applyEffectiveKimiRuntimeConfig(
+async function applyEffectiveKimiRuntimeConfig(
   pi: ExtensionAPI,
   state: KimiRuntimeState,
   cwd: string,
   options: { updateActiveTools: boolean; projectTrusted: boolean },
-): KimiCodeConfig {
+): Promise<KimiCodeConfig> {
   const config = reloadEffectiveKimiRuntimeConfig(state, cwd, options.projectTrusted);
-  registerConfiguredMoonshotTools(pi, config, options);
+  await registerConfiguredMoonshotTools(pi, config, options);
   return config;
 }
 
@@ -234,14 +235,10 @@ async function openSettingsMenu(
     return tool.default_collapsed ? "enabled without preview" : "enabled with preview";
   };
 
-  const save = () => {
-    if (scope === "project" && !projectTrusted) {
-      ctx.ui.notify("Project config cannot be saved until the project is trusted.", "warning");
-      return;
-    }
+  const save = async () => {
     try {
       saveScopeKimiCodeConfig(scope, ctx.cwd, drafts[scope]);
-      applyEffectiveKimiRuntimeConfig(pi, state, ctx.cwd, {
+      await applyEffectiveKimiRuntimeConfig(pi, state, ctx.cwd, {
         updateActiveTools: true,
         projectTrusted: scope === "project" ? true : projectTrusted,
       });
@@ -270,16 +267,14 @@ async function openSettingsMenu(
       },
       { id: "done", label: "Done" },
     ];
+    const scopeDescription = projectTrusted
+      ? formatScopeDescription(scope, ctx.cwd)
+      : `Project config disabled until the project is trusted; editing home config only (${formatScopeDescription("home", ctx.cwd)})`;
     const title = [
       `Kimi settings (provider v${PROVIDER_VERSION})`,
-      "",
-      "Kimi account",
-      account,
-      "",
-      "Kimi usage",
+      `Account: ${account}`,
       usage,
-      "",
-      formatScopeDescription(scope, ctx.cwd),
+      scopeDescription,
     ].join("\n");
     const selected = await ctx.ui.select(
       title,
@@ -297,28 +292,23 @@ async function openSettingsMenu(
     if ((KIMI_TOOL_NAMES as readonly string[]).includes(choice.id)) {
       const toolName = choice.id as KimiToolName;
       const tool = drafts[scope].tools[toolName];
-      const setting = await ctx.ui.select(
-        `${toolLabel(toolName)}: ${formatToolMenuValue(toolName)}`,
-        ["Enabled", "Show preview", "Back"],
-      );
-      if (setting === "Enabled") {
-        const enabled = await ctx.ui.select(`Enable ${toolName} (current: ${tool.enabled})`, [
-          "true",
-          "false",
-        ]);
-        if (enabled === undefined) continue;
-        tool.enabled = enabled === "true";
-      } else if (setting === "Show preview") {
-        const preview = await ctx.ui.select(
-          `Show ${toolName} previews (current: ${!tool.default_collapsed})`,
-          ["true", "false"],
+      for (;;) {
+        const enabledOption = `Enabled: ${tool.enabled}`;
+        const previewOption = `Show preview: ${!tool.default_collapsed}`;
+        const setting = await ctx.ui.select(
+          `${toolLabel(toolName)} (${toolName}): ${formatToolMenuValue(toolName)}`,
+          [enabledOption, previewOption, "Back"],
         );
-        if (preview === undefined) continue;
-        tool.default_collapsed = preview !== "true";
-      } else {
-        continue;
+        if (setting === enabledOption) {
+          tool.enabled = !tool.enabled;
+          await save();
+        } else if (setting === previewOption) {
+          tool.default_collapsed = !tool.default_collapsed;
+          await save();
+        } else {
+          break;
+        }
       }
-      save();
       continue;
     }
 
@@ -326,7 +316,7 @@ async function openSettingsMenu(
       const protocol = await ctx.ui.select("API protocol", ["openai", "anthropic", "responses"]);
       if (protocol === undefined) continue;
       drafts[scope].protocol = protocol as KimiCodeConfig["protocol"];
-      save();
+      await save();
       continue;
     }
 
@@ -338,7 +328,7 @@ async function openSettingsMenu(
       ]);
       if (region === undefined) continue;
       drafts[scope].region = region === "auto" ? null : (region as KimiRegion);
-      save();
+      await save();
       continue;
     }
 
@@ -354,22 +344,23 @@ async function openSettingsMenu(
         thinkingKeep === "default"
           ? null
           : (thinkingKeep as KimiCodeConfig["model"]["thinkingKeep"]);
-      save();
+      await save();
       continue;
     }
 
+    const currentThreshold = formatByteSize(drafts[scope].uploads.thresholdBytes);
     const value = await ctx.ui.input(
-      "Upload threshold (B, KiB, MiB, or GiB)",
-      formatByteSize(drafts[scope].uploads.thresholdBytes),
+      `Upload threshold (B, KiB, MiB, or GiB; current: ${currentThreshold})`,
+      currentThreshold,
     );
-    if (value === undefined) continue;
+    if (value === undefined || !value.trim()) continue;
     const bytes = parseByteSizeInput(value);
     if (bytes === undefined || bytes <= 0) {
       ctx.ui.notify("Upload threshold must be a positive size, for example 2 MiB", "error");
       continue;
     }
     drafts[scope].uploads.thresholdBytes = bytes;
-    save();
+    await save();
   }
 
   if (dirty) await ctx.reload();
@@ -439,7 +430,7 @@ const MODULE_UNAVAILABLE_CODES = new Set([
 // all three ids dispatch identically.
 const KIMI_FALLBACK_APIS = KIMI_WIRE_PROTOCOLS.map((protocol) => getKimiApiType(protocol));
 
-type PiAiApiRegistry = {
+export type PiAiApiRegistry = {
   registerApiProvider: (
     provider: {
       api: string;
@@ -452,9 +443,59 @@ type PiAiApiRegistry = {
   getApiProvider: (api: string) => unknown;
 };
 
+type OmpCustomApiRegistry = {
+  registerCustomApi: (
+    api: string,
+    streamSimple: typeof streamSimpleKimi,
+    sourceId?: string,
+    stream?: typeof streamSimpleKimi,
+  ) => void;
+  unregisterCustomApis: (sourceId: string) => void;
+  getCustomApi: (api: string) => unknown;
+};
+
+// Upstream pi-ai >=0.80.8 exposes registerApiProvider/getApiProvider/
+// unregisterApiProviders on "./compat" (and on the aliased root in pi's
+// extension loader). Oh My Pi 19+ remaps "./compat" to its root pi-ai shim,
+// which exposes registerCustomApi/getCustomApi/unregisterCustomApis instead.
+// Validate and adapt whichever surface is present so neither host throws on
+// missing methods or drops cross-protocol session fallback registrations.
+export function adaptPiAiApiRegistry(mod: unknown): PiAiApiRegistry | null {
+  if (!mod || typeof mod !== "object") return null;
+  const piRegistry = mod as Partial<PiAiApiRegistry>;
+  if (
+    typeof piRegistry.getApiProvider === "function" &&
+    typeof piRegistry.registerApiProvider === "function" &&
+    typeof piRegistry.unregisterApiProviders === "function"
+  ) {
+    return piRegistry as PiAiApiRegistry;
+  }
+  const ompRegistry = mod as Partial<OmpCustomApiRegistry>;
+  if (
+    typeof ompRegistry.getCustomApi === "function" &&
+    typeof ompRegistry.registerCustomApi === "function" &&
+    typeof ompRegistry.unregisterCustomApis === "function"
+  ) {
+    return {
+      getApiProvider: (api) => ompRegistry.getCustomApi!(api),
+      registerApiProvider: (provider, sourceId) =>
+        ompRegistry.registerCustomApi!(
+          provider.api,
+          provider.streamSimple,
+          sourceId,
+          provider.stream,
+        ),
+      unregisterApiProviders: (sourceId) => ompRegistry.unregisterCustomApis!(sourceId),
+    };
+  }
+  return null;
+}
+
 async function loadPiAiApiRegistry(action: string): Promise<PiAiApiRegistry | null> {
+  const rootRegistry = adaptPiAiApiRegistry(piAi);
+  if (rootRegistry) return rootRegistry;
   try {
-    return (await import(piAiCompatModule)) as PiAiApiRegistry;
+    return adaptPiAiApiRegistry(await import(piAiCompatModule));
   } catch (error: unknown) {
     const code = (error as { code?: unknown } | undefined)?.code;
     if (typeof code === "string" && MODULE_UNAVAILABLE_CODES.has(code)) return null;
@@ -652,11 +693,11 @@ export function KimiCode(overrides?: KimiCodeConfigPatch): ExtensionFactory {
       throw error;
     }
 
-    registerConfiguredMoonshotTools(pi, state.config, { updateActiveTools: false });
+    await registerConfiguredMoonshotTools(pi, state.config, { updateActiveTools: false });
 
     pi.on("session_start", async (_event, ctx) => {
       const projectTrusted = await isKimiProjectConfigApproved(ctx, ctx.cwd);
-      applyEffectiveKimiRuntimeConfig(pi, state, ctx.cwd, {
+      await applyEffectiveKimiRuntimeConfig(pi, state, ctx.cwd, {
         updateActiveTools: true,
         projectTrusted,
       });

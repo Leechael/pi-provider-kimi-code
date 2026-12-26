@@ -19,7 +19,11 @@ import {
   getProjectKimiCodeConfigPath,
 } from "../src/config.ts";
 import { KIMI_PLATFORM, PROVIDER_ID, getKimiApiType } from "../src/constants.ts";
-import registerKimiCodeExtension, { KimiCode, kimiModelDiscoverySettled } from "../index.ts";
+import registerKimiCodeExtension, {
+  KimiCode,
+  adaptPiAiApiRegistry,
+  kimiModelDiscoverySettled,
+} from "../index.ts";
 
 function tempDir(name: string): string {
   return mkdtempSync(join(tmpdir(), `${name}-`));
@@ -209,6 +213,7 @@ type SettingsDialog = {
   kind: "select" | "input";
   title: string;
   options: string[];
+  placeholder?: string;
 };
 
 type SettingsDialogOperation = (dialog: SettingsDialog) => string | undefined;
@@ -228,8 +233,8 @@ async function runSettingsHandler(
         dialogs.push(dialog);
         return operation(dialog);
       },
-      input: async (title: string) => {
-        const dialog = { kind: "input" as const, title, options: [] };
+      input: async (title: string, placeholder?: string) => {
+        const dialog = { kind: "input" as const, title, options: [], placeholder };
         dialogs.push(dialog);
         return operation(dialog);
       },
@@ -1329,7 +1334,7 @@ describe("extension tool registration", () => {
       assert.ok(mainDialog);
       assert.match(
         mainDialog.title,
-        /^Kimi settings \(provider v\d+\.\d+\.\d+\)\n\nKimi account\ntester\n\nKimi usage\nCurrent week\n\s+0% used/m,
+        /^Kimi settings \(provider v\d+\.\d+\.\d+\)\nAccount: tester\nCurrent week\n\s+0% used/m,
       );
       assert.deepEqual(mainDialog.options, [
         "Config scope: project",
@@ -1403,6 +1408,10 @@ describe("extension tool registration", () => {
 
       const mainDialog = dialogs[0];
       assert.ok(mainDialog);
+      assert.match(
+        mainDialog.title,
+        /Project config disabled until the project is trusted; editing home config only/,
+      );
       assert.equal(
         mainDialog.options.some((option) => option.startsWith("Config scope:")),
         false,
@@ -1541,7 +1550,8 @@ describe("extension tool registration", () => {
       assert.ok(kimiCommand);
 
       let menuStep = 0;
-      await runSettingsHandler(
+      let inputCalls = 0;
+      const dialogs = await runSettingsHandler(
         kimiCommand.handler,
         {
           cwd,
@@ -1554,18 +1564,23 @@ describe("extension tool registration", () => {
           reload: async () => {},
         } as unknown as ExtensionCommandContext,
         (dialog) => {
-          if (dialog.kind === "input") return "2 MiB";
+          if (dialog.kind === "input") {
+            return inputCalls++ === 0 ? "   " : "2 MiB";
+          }
           if (dialog.title === "API protocol") return "anthropic";
           if (dialog.title.startsWith("Kimi settings")) {
             const step = menuStep++;
             if (step === 0) return dialog.options.find((option) => option.startsWith("Protocol:"));
-            if (step === 1) {
+            if (step === 1 || step === 2) {
               return dialog.options.find((option) => option.startsWith("Upload threshold:"));
             }
           }
           return "Done";
         },
       );
+      const firstInput = dialogs.find((dialog) => dialog.kind === "input");
+      assert.equal(firstInput?.title, "Upload threshold (B, KiB, MiB, or GiB; current: 1 MiB)");
+      assert.equal(firstInput?.placeholder, "1 MiB");
     } finally {
       globalThis.fetch = originalFetch;
       if (originalKimiApiKey === undefined) {
@@ -1687,6 +1702,8 @@ describe("extension tool registration", () => {
       assert.ok(kimiCommand);
 
       let menuStep = 0;
+      let searchSubmenuStep = 0;
+      let fetchSubmenuStep = 0;
       await runSettingsHandler(
         kimiCommand.handler,
         {
@@ -1700,10 +1717,12 @@ describe("extension tool registration", () => {
           reload: async () => {},
         } as unknown as ExtensionCommandContext,
         (dialog) => {
-          if (dialog.title.startsWith("Search tool:")) return "Enabled";
-          if (dialog.title.startsWith("Enable moonshot_search")) return "true";
-          if (dialog.title.startsWith("Fetch tool:")) return "Show preview";
-          if (dialog.title.startsWith("Show moonshot_fetch previews")) return "true";
+          if (dialog.title.startsWith("Search tool (moonshot_search):")) {
+            return searchSubmenuStep++ === 0 ? "Enabled: false" : "Back";
+          }
+          if (dialog.title.startsWith("Fetch tool (moonshot_fetch):")) {
+            return fetchSubmenuStep++ === 0 ? "Show preview: false" : "Back";
+          }
           if (dialog.title.startsWith("Kimi settings")) {
             const step = menuStep++;
             if (step === 0)
@@ -2062,5 +2081,46 @@ describe("global api-provider fallback", () => {
     assert.equal(compat.getApiProvider(getKimiApiType("openai")), undefined);
     assert.equal(compat.getApiProvider(getKimiApiType("anthropic")), undefined);
     assert.equal(compat.getApiProvider(getKimiApiType("responses")), undefined);
+  });
+
+  it("adapts Oh My Pi's custom API registry and returns null for incompatible modules", () => {
+    assert.equal(adaptPiAiApiRegistry(null), null);
+    assert.equal(adaptPiAiApiRegistry({ isBuiltinApi: () => true }), null);
+
+    const entries = new Map<
+      string,
+      { sourceId?: string; streamSimple: unknown; stream: unknown }
+    >();
+    const adapted = adaptPiAiApiRegistry({
+      getCustomApi: (api: string) => entries.get(api),
+      registerCustomApi: (
+        api: string,
+        streamSimple: unknown,
+        sourceId?: string,
+        stream?: unknown,
+      ) => {
+        entries.set(api, { sourceId, streamSimple, stream });
+      },
+      unregisterCustomApis: (sourceId: string) => {
+        for (const [api, entry] of entries) {
+          if (entry.sourceId === sourceId) entries.delete(api);
+        }
+      },
+    });
+    assert.ok(adapted);
+    const dummyStream = (() => {
+      throw new Error("unused");
+    }) as never;
+    adapted.registerApiProvider(
+      { api: "kimi-openai-completions", stream: dummyStream, streamSimple: dummyStream },
+      "src-1",
+    );
+    assert.deepEqual(adapted.getApiProvider("kimi-openai-completions"), {
+      sourceId: "src-1",
+      streamSimple: dummyStream,
+      stream: dummyStream,
+    });
+    adapted.unregisterApiProviders("src-1");
+    assert.equal(adapted.getApiProvider("kimi-openai-completions"), undefined);
   });
 });
