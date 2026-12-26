@@ -293,6 +293,130 @@ describe("applyKimiPayloadMutations", () => {
     assert.deepEqual(nestedProperties.keep, { type: "string" });
   });
 
+  it("normalizes boolean schemas in $defs/definitions and prunes dropped required names", async () => {
+    const payload: JsonRecord = {
+      messages: [{ role: "user", content: "hi" }],
+      tools: [
+        {
+          type: "function",
+          function: {
+            name: "search",
+            parameters: {
+              type: "object",
+              properties: {
+                keep: { type: "string" },
+                nope: false,
+              },
+              required: ["keep", "nope"],
+              $defs: {
+                JsonValue: true,
+                Nested: {
+                  type: "object",
+                  properties: {
+                    ok: true,
+                    never: false,
+                  },
+                  required: ["ok", "never"],
+                },
+              },
+              definitions: {
+                OnlyNever: {
+                  type: "object",
+                  properties: {
+                    blocked: false,
+                  },
+                  required: ["blocked"],
+                },
+              },
+            },
+          },
+        },
+      ],
+    };
+
+    await applyKimiPayloadMutations(payload, baseCtx({ api: "openai-completions" }));
+
+    const tools = payload.tools as JsonRecord[];
+    const params = ((tools[0] as JsonRecord).function as JsonRecord).parameters as JsonRecord;
+    const properties = params.properties as Record<string, unknown>;
+    assert.deepEqual(properties, { keep: { type: "string" } });
+    assert.deepEqual(params.required, ["keep"]);
+
+    const defs = params.$defs as Record<string, unknown>;
+    assert.deepEqual(defs.JsonValue, {});
+    assert.deepEqual(defs.Nested, {
+      type: "object",
+      properties: { ok: {} },
+      required: ["ok"],
+    });
+
+    const definitions = params.definitions as Record<string, unknown>;
+    assert.deepEqual(definitions.OnlyNever, {
+      type: "object",
+      properties: {},
+    });
+    assert.equal("required" in (definitions.OnlyNever as JsonRecord), false);
+  });
+
+  it("normalizes and optimizes mid-conversation system tool additions", async () => {
+    const repeatedSubSchema = {
+      type: "object",
+      description: "Repeated metadata object description used to trigger schema deduplication",
+      properties: {
+        id: { type: "string", description: "Stable identifier for this nested item" },
+        label: { type: "string", description: "Display label for this nested item" },
+        notes: { type: "string", description: "Additional details for this nested item" },
+      },
+    };
+    const bigProperties: Record<string, unknown> = {
+      mode: { enum: ["fast", "deep"] },
+      extra: true,
+      never: false,
+    };
+    for (let i = 0; i < 60; i++) {
+      bigProperties[`item_${i}`] = JSON.parse(JSON.stringify(repeatedSubSchema));
+    }
+
+    const payload: JsonRecord = {
+      messages: [
+        { role: "user", content: "hi" },
+        {
+          role: "system",
+          content: "added tools",
+          tools: [
+            {
+              type: "function",
+              function: {
+                name: "late_tool",
+                parameters: {
+                  type: "object",
+                  properties: bigProperties,
+                  required: ["mode", "never"],
+                },
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    await applyKimiPayloadMutations(payload, baseCtx({ api: "openai-completions" }));
+
+    const systemMsg = (payload.messages as JsonRecord[])[1] as JsonRecord;
+    const lateTool = (systemMsg.tools as JsonRecord[])[0] as JsonRecord;
+    const params = (lateTool.function as JsonRecord).parameters as JsonRecord;
+    const properties = params.properties as Record<string, unknown>;
+    assert.deepEqual(properties.mode, { type: "string", enum: ["fast", "deep"] });
+    assert.deepEqual(properties.extra, {});
+    assert.equal("never" in properties, false);
+    assert.deepEqual(params.required, ["mode"]);
+    assert.ok(
+      params.$defs && typeof params.$defs === "object",
+      "expected optimizeToolSchemas to extract repeated $defs",
+    );
+    assert.equal(typeof (properties.item_0 as JsonRecord).$ref, "string");
+  });
+
   it("uploads inline base64 images in anthropic payloads and rewrites source type to 'url'", async () => {
     const upload = async () => "ms://anthropic-id";
     const payload: JsonRecord = {

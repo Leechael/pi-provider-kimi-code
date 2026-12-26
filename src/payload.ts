@@ -534,11 +534,33 @@ function recurseJsonSchemaPropertyTypes(node: unknown): void {
   if (isRecord(node.properties)) {
     // Upstream kimi-code #6858: boolean subschemas are valid JSON Schema
     // (`true` = any value, `false` = never) but Kimi rejects non-object
-    // property schemas. Treat `true` as {} and drop `false` properties.
+    // property schemas. Treat `true` as {} and drop `false` properties
+    // (along with any matching entries in `required`).
+    const removed = new Set<string>();
     for (const [name, value] of Object.entries(node.properties)) {
       if (value === true) node.properties[name] = {};
-      else if (value === false) delete node.properties[name];
-      else normalizeJsonSchemaPropertyTypes(node.properties[name]);
+      else if (value === false) {
+        delete node.properties[name];
+        removed.add(name);
+      } else {
+        normalizeJsonSchemaPropertyTypes(node.properties[name]);
+      }
+    }
+    if (removed.size > 0 && Array.isArray(node.required)) {
+      const nextRequired = node.required.filter(
+        (item) => typeof item !== "string" || !removed.has(item),
+      );
+      if (nextRequired.length === 0) delete node.required;
+      else if (nextRequired.length !== node.required.length) node.required = nextRequired;
+    }
+  }
+
+  for (const defsKey of ["$defs", "definitions"]) {
+    const defs = node[defsKey];
+    if (!isRecord(defs)) continue;
+    for (const [defName, defSchema] of Object.entries(defs)) {
+      if (defSchema === true) defs[defName] = {};
+      else normalizeJsonSchemaPropertyTypes(defSchema);
     }
   }
 
@@ -563,15 +585,25 @@ function recurseJsonSchemaPropertyTypes(node: unknown): void {
   }
 }
 
-function normalizeOpenAIToolSchemas(payload: JsonRecord): void {
-  if (!Array.isArray(payload.tools)) return;
-  for (const tool of payload.tools) {
+function normalizeOpenAIToolList(tools: unknown): void {
+  if (!Array.isArray(tools)) return;
+  for (const tool of tools) {
     if (!isRecord(tool)) continue;
     // Chat Completions nests the schema under tool.function.parameters;
     // Responses function tools carry parameters at the top level.
     const holder: JsonRecord = isRecord(tool.function) ? tool.function : tool;
     if (!isRecord(holder.parameters)) continue;
     recurseJsonSchemaPropertyTypes(holder.parameters);
+  }
+}
+
+function normalizeOpenAIToolSchemas(payload: JsonRecord): void {
+  normalizeOpenAIToolList(payload.tools);
+  if (!Array.isArray(payload.messages)) return;
+  for (const message of payload.messages) {
+    if (isRecord(message) && message.role === "system") {
+      normalizeOpenAIToolList(message.tools);
+    }
   }
 }
 
@@ -808,6 +840,13 @@ export async function applyKimiPayloadMutations(
   }
   if (Array.isArray(payload.tools)) {
     payload.tools = optimizeToolSchemas(payload.tools);
+  }
+  if (Array.isArray(payload.messages)) {
+    for (const message of payload.messages) {
+      if (isRecord(message) && message.role === "system" && Array.isArray(message.tools)) {
+        message.tools = optimizeToolSchemas(message.tools);
+      }
+    }
   }
 
   // 3. prompt_cache_key injection. Respect any key already on the payload,
