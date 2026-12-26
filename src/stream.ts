@@ -84,15 +84,7 @@ import {
 } from "./constants.ts";
 import { getKimiProviderHeaders } from "./device.ts";
 import { improveKimiErrorMessage } from "./errors.ts";
-
-function improveErrorEvent(event: AssistantMessageEvent): AssistantMessageEvent {
-  if (event.type !== "error") return event;
-  const message = event.error?.errorMessage;
-  if (!message) return event;
-  const improved = improveKimiErrorMessage(message);
-  if (improved === message || !event.error) return event;
-  return { ...event, error: { ...event.error, errorMessage: improved } };
-}
+import { type KimiOAuthExtras, getKimiModelMetadata } from "./models.ts";
 import {
   isKimiAuthErrorMessage,
   readStoredOAuthCredential,
@@ -106,8 +98,18 @@ import {
   uploadKimiFile,
 } from "./payload.ts";
 
+function improveErrorEvent(event: AssistantMessageEvent): AssistantMessageEvent {
+  if (event.type !== "error") return event;
+  const message = event.error?.errorMessage;
+  if (!message) return event;
+  const improved = improveKimiErrorMessage(message);
+  if (improved === message || !event.error) return event;
+  return { ...event, error: { ...event.error, errorMessage: improved } };
+}
+
 interface KimiStreamRuntimeConfig {
   model: KimiResolvedModelConfig;
+  modelExtras?: KimiOAuthExtras;
   protocol: KimiCodeConfig["protocol"];
   uploads: KimiCodeConfig["uploads"];
 }
@@ -317,6 +319,9 @@ export function streamSimpleKimi(
     protocol: ENV_KIMI_CODE_PROTOCOL,
     uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
   };
+  const catalogMetadata = streamConfig.modelExtras
+    ? getKimiModelMetadata(streamConfig.modelExtras, model.id)
+    : undefined;
   const discoveredModel = model as Model<Api> & {
     supportsThinkingType?: "only" | "no" | "both";
     wireProtocol?: KimiCodeConfig["protocol"];
@@ -330,11 +335,14 @@ export function streamSimpleKimi(
     input: [...model.input],
     reasoning: model.reasoning,
     supportsThinkingType:
-      discoveredModel.supportsThinkingType ?? (model.reasoning ? undefined : "no"),
+      discoveredModel.supportsThinkingType ??
+      (model.reasoning ? catalogMetadata?.supportsThinkingType : "no"),
     supportEfforts: discoveredModel.supportEfforts
       ? [...discoveredModel.supportEfforts]
-      : undefined,
-    defaultEffort: discoveredModel.defaultEffort,
+      : catalogMetadata?.supportEfforts
+        ? [...catalogMetadata.supportEfforts]
+        : undefined,
+    defaultEffort: discoveredModel.defaultEffort ?? catalogMetadata?.defaultEffort,
   };
   const wireProtocol = discoveredModel.wireProtocol ?? streamConfig.protocol;
   const apiProtocol = getApiProtocol(wireProtocol);
@@ -412,6 +420,10 @@ export function streamSimpleKimi(
         // keys both behaviors off these compat flags (its own built-in
         // kimi-coding models carry them in generated metadata).
         // Responses rejects prompt_cache_retention (400) unless this is off.
+        // OpenAI-completions: pi-ai's detectCompat only matches api.moonshot.*,
+        // not api.kimi.com/coding/v1 or provider "kimi-coding", so declare the
+        // flags from pi-ai's kimi-coding catalog explicitly while letting any
+        // explicit model.compat entries override them.
         ...(wireProtocol === "anthropic"
           ? {
               compat: {
@@ -427,7 +439,19 @@ export function streamSimpleKimi(
                   supportsLongCacheRetention: false,
                 },
               }
-            : {}),
+            : wireProtocol === "openai"
+              ? {
+                  compat: {
+                    supportsStrictMode: false,
+                    supportsStore: false,
+                    maxTokensField: "max_tokens",
+                    requiresReasoningContentOnAssistantMessages: true,
+                    supportsMidConvoSystemMessages: true,
+                    supportsMidConvoToolAdditions: true,
+                    ...existingCompat,
+                  },
+                }
+              : {}),
       } as Model<Api>;
 
       let shouldRetry = false;

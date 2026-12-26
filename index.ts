@@ -64,7 +64,6 @@ import {
   discoverKimiModelMetadata,
   getKimiModelMetadata,
   hasKimiModelMetadata,
-  resolveKimiModelConfig,
 } from "./src/models.ts";
 import {
   getKimiApiKey,
@@ -150,10 +149,8 @@ function reloadEffectiveKimiRuntimeConfig(
   setKimiRegionOverride(config.region);
   applyKimiRegionEnvBridge();
   setStoreResolvedKimiConfig({
-    model: resolveKimiModelConfig(
-      config.model,
-      getKimiModelMetadata(state.modelExtras, KIMI_CODING_MODEL_ID),
-    ),
+    model: config.model,
+    modelExtras: state.modelExtras,
     protocol: config.protocol,
     uploads: config.uploads,
   });

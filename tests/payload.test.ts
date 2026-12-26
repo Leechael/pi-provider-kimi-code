@@ -1613,6 +1613,142 @@ describe("streamSimpleKimi", () => {
     assert.equal(payload.thinking, undefined);
   });
 
+  it("sets Kimi openai-completions compat flags on runtimeModel and lets explicit compat win", async () => {
+    setStoreResolvedKimiConfig({
+      model: defaultModelConfig,
+      protocol: "openai",
+      uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
+    });
+    const seen: Array<Model<Api> & { compat?: Record<string, unknown> }> = [];
+    const restore = overrideStreamSimpleForTests("openai", ((model: Model<Api>) => {
+      seen.push(model as Model<Api> & { compat?: Record<string, unknown> });
+      throw new Error("captured model");
+    }) as never);
+    try {
+      await collectAsyncIterable(
+        streamSimpleKimi(
+          streamModel({ id: "k3.1-pro", api: "openai-completions" as Api }),
+          { messages: [] },
+          { apiKey: "test-key" },
+        ),
+      );
+      const custom = streamModel({
+        id: "kimi-for-coding-highspeed",
+        api: "openai-completions" as Api,
+      }) as Model<Api> & { compat?: Record<string, unknown> };
+      custom.compat = { supportsMidConvoToolAdditions: false, thinkingFormat: "deepseek" };
+      await collectAsyncIterable(
+        streamSimpleKimi(custom, { messages: [] }, { apiKey: "test-key" }),
+      );
+    } finally {
+      restore();
+    }
+
+    assert.deepEqual(seen[0]?.compat, {
+      supportsStrictMode: false,
+      supportsStore: false,
+      maxTokensField: "max_tokens",
+      requiresReasoningContentOnAssistantMessages: true,
+      supportsMidConvoSystemMessages: true,
+      supportsMidConvoToolAdditions: true,
+    });
+    assert.deepEqual(seen[1]?.compat, {
+      supportsStrictMode: false,
+      supportsStore: false,
+      maxTokensField: "max_tokens",
+      requiresReasoningContentOnAssistantMessages: true,
+      supportsMidConvoSystemMessages: true,
+      supportsMidConvoToolAdditions: false,
+      thinkingFormat: "deepseek",
+    });
+  });
+
+  it("omits store and normalizes max_tokens on the openai wire with compat flags", async () => {
+    setStoreResolvedKimiConfig({
+      model: defaultModelConfig,
+      protocol: "openai",
+      uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
+    });
+
+    const payloadWithoutCap = await capturePayload(
+      streamModel({
+        id: "k3.1-pro",
+        api: "openai-completions" as Api,
+        maxTokens: 262144,
+      }),
+    );
+    assert.equal(payloadWithoutCap.store, undefined);
+    assert.equal(payloadWithoutCap.max_tokens, undefined);
+    assert.equal(payloadWithoutCap.max_completion_tokens, undefined);
+
+    let capturedWithCap: JsonRecord | undefined;
+    await collectAsyncIterable(
+      streamSimpleKimi(
+        streamModel({
+          id: "k3.1-pro",
+          api: "openai-completions" as Api,
+        }),
+        { messages: [] },
+        {
+          apiKey: "test-key",
+          maxTokens: 4096,
+          onPayload: (payload) => {
+            capturedWithCap = payload as JsonRecord;
+            throw new Error("payload captured");
+          },
+        },
+      ),
+    );
+    assert.ok(capturedWithCap);
+    assert.equal(capturedWithCap.store, undefined);
+    assert.equal(capturedWithCap.max_tokens, undefined);
+    assert.equal(capturedWithCap.max_completion_tokens, 4096);
+  });
+
+  it("resolves per-model metadata from modelExtras without leaking kimi-for-coding", async () => {
+    setStoreResolvedKimiConfig({
+      model: DEFAULT_KIMI_CODE_CONFIG.model,
+      modelExtras: {
+        wireModelId: "kimi-for-coding",
+        supportsThinkingType: "only",
+        supportEfforts: ["max"],
+        defaultEffort: "max",
+        modelCatalogVersion: 1,
+        modelCatalog: {
+          "kimi-for-coding": {
+            wireModelId: "kimi-for-coding",
+            supportsThinkingType: "only",
+            supportEfforts: ["max"],
+            defaultEffort: "max",
+          },
+          "k3.1-pro": {
+            wireModelId: "k3.1-pro",
+            supportsThinkingType: "both",
+            supportEfforts: ["low", "high"],
+            defaultEffort: "high",
+          },
+        },
+      },
+      protocol: "openai",
+      uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
+    });
+
+    const proPayload = await capturePayload(
+      streamModel({ id: "k3.1-pro", api: "openai-completions" as Api, reasoning: true }),
+    );
+    assert.deepEqual(proPayload.thinking, { type: "enabled", effort: "high", keep: "all" });
+
+    const flashPayload = await capturePayload(
+      streamModel({ id: "k3.2-flash", api: "openai-completions" as Api, reasoning: true }),
+    );
+    assert.deepEqual(flashPayload.thinking, { type: "enabled", keep: "all" });
+
+    const disabledPayload = await capturePayload(
+      streamModel({ id: "k3.1-pro", api: "openai-completions" as Api, reasoning: false }),
+    );
+    assert.equal(disabledPayload.thinking, undefined);
+  });
+
   it("surfaces a missing pi-ai stream entry point as a stream error event", async () => {
     // pi <=0.79 has no responses entry point at all; selecting the protocol
     // there must fail as a stream error event, not an unhandled rejection.
