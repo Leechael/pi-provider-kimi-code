@@ -164,7 +164,7 @@ describe("parseUsageSummary", () => {
       boosterWallet: {
         balance: {
           type: "BOOSTER",
-          amount: "0",
+          amount: "20000000000",
           amountLeft: "0",
         },
         monthlyChargeLimitEnabled: true,
@@ -180,6 +180,35 @@ describe("parseUsageSummary", () => {
       "Monthly limit: $200.00",
       "Balance: $0.00",
     ]);
+  });
+
+  it("omits Extra Usage wallets with a zero or negative total amount", () => {
+    const zeroOnly = parseUsageSummary({
+      boosterWallet: {
+        balance: {
+          type: "BOOSTER",
+          amount: "0",
+          amountLeft: "0",
+        },
+        monthlyChargeLimitEnabled: true,
+        monthlyChargeLimit: { currency: "USD", priceInCents: "20000" },
+        monthlyUsed: { currency: "USD", priceInCents: "0" },
+      },
+    });
+    assert.equal(zeroOnly, "Usage: no usage data");
+
+    const withQuota = parseUsageSummary({
+      usages: { limit_5h: { used_ratio: 0.0846 } },
+      boosterWallet: {
+        balance: {
+          type: "BOOSTER",
+          amount: "0",
+          amountLeft: "0",
+        },
+      },
+    });
+    assert.doesNotMatch(withQuota, /Extra Usage/);
+    assert.match(withQuota, /^5h limit\n[^\n]* 8% used$/);
   });
 
   it("preserves fixed-point cents above JavaScript's safe integer range", () => {
@@ -281,13 +310,81 @@ describe("parseUsageSummary", () => {
     ]);
   });
 
-  it("omits monthly breakdown when the code split is not served", () => {
+  it("rounds plan quota percentages and monthly breakdown like upstream", () => {
     const summary = parseUsageSummary({
-      usages: { limit_month_total: { used_ratio: 0.1 } },
+      usages: {
+        limit_5h: { used_ratio: 0.0846 },
+        limit_month_total: { used_ratio: 0.4968 },
+        limit_month_code: { used_ratio: 0.4968 },
+      },
     });
 
-    assert.deepEqual(summary.split("\n"), ["Monthly limit", summary.split("\n")[1]]);
-    assert.match(summary, / 10% used$/);
+    assert.deepEqual(summary.split("\n"), [
+      "5h limit",
+      "████▏                                              8% used",
+      "",
+      "Monthly limit",
+      "████████████████████████▊                          50% used",
+      "kimi 0% · code 50%",
+    ]);
+
+    const roundedRemainder = parseUsageSummary({
+      usages: {
+        limit_month_total: { used_ratio: 0.456 },
+        limit_month_code: { used_ratio: 0.452 },
+      },
+    });
+    assert.match(roundedRemainder, /46% used\nkimi 0% · code 45%$/);
+
+    const exactRemainder = parseUsageSummary({
+      usages: {
+        limit_month_total: { used_ratio: 0.3 },
+        limit_month_code: { used_ratio: 0.1 },
+      },
+    });
+    assert.match(exactRemainder, /30% used\nkimi 20% · code 10%$/);
+  });
+
+  it("shows monthly breakdown with code 0% when the code split is not served", () => {
+    const summary = parseUsageSummary({
+      usages: { limit_month_total: { used_ratio: 0.4 } },
+    });
+
+    assert.deepEqual(summary.split("\n"), [
+      "Monthly limit",
+      summary.split("\n")[1],
+      "kimi 40% · code 0%",
+    ]);
+    assert.match(summary.split("\n")[1]!, / 40% used$/);
+  });
+
+  it("renders Reset for past or current reset_time values and Resets for future ones", () => {
+    const summary = parseUsageSummary(
+      {
+        usages: {
+          limit_5h: { used_ratio: 0.1, reset_time: "2026-05-18T03:59:59Z" },
+          limit_7d: { used_ratio: 0.2, reset_time: "2026-05-18T04:00:00Z" },
+          limit_month_total: { used_ratio: 0.3, reset_time: "2026-05-18T08:00:00Z" },
+        },
+      },
+      { now: NOW, timeZone: SHANGHAI },
+    );
+
+    const lines = summary.split("\n");
+    assert.equal(lines[2], "Reset");
+    assert.equal(lines[6], "Reset");
+    assert.equal(lines[10], "Resets 4:00pm (Asia/Shanghai)");
+
+    const legacy = formatUsageRow(
+      { label: "Window", used: 2, limit: 10, resetTime: "2026-05-18T03:00:00Z" },
+      { now: NOW, timeZone: SHANGHAI },
+    );
+    assert.equal(legacy.split("\n")[2], "Reset");
+
+    assert.equal(
+      formatResetTime("2026-05-18T03:00:00Z", { now: NOW, timeZone: SHANGHAI }),
+      "11:00am (Asia/Shanghai)",
+    );
   });
 
   it("accepts string ratios and clamps out-of-range values", () => {
@@ -429,6 +526,97 @@ describe("formatKimiUserInfo", () => {
       formatKimiUserInfo({ userId: "u_123", nickname: "", userLevel: 0, userLevelName: "" }),
       "u_123",
     );
+  });
+
+  it("includes v1/v2 plan version from goodsVersion when positive integer", () => {
+    assert.equal(
+      formatKimiUserInfo({
+        userId: "u_1",
+        nickname: "moonwalker",
+        userLevel: 27,
+        userLevelName: "Allegro",
+        goodsVersion: 1,
+      }),
+      "moonwalker · Allegro (Lv 27, v1)",
+    );
+
+    for (const tier of ["Go", "Plus", "Pro", "Max", "Ultra"]) {
+      assert.equal(
+        formatKimiUserInfo({
+          userId: "u_2",
+          nickname: "moonwalker",
+          userLevel: 20,
+          userLevelName: tier,
+          email: "user@example.com",
+          goodsVersion: 2,
+        }),
+        `moonwalker · ${tier} (Lv 20, v2) · user@example.com`,
+      );
+    }
+
+    assert.equal(
+      formatKimiUserInfo({
+        userId: "u_3",
+        nickname: "moonwalker",
+        userLevel: 0,
+        userLevelName: "Go",
+        goodsVersion: 2,
+      }),
+      "moonwalker · Go (v2)",
+    );
+
+    assert.equal(
+      formatKimiUserInfo({
+        userId: "u_4",
+        nickname: "moonwalker",
+        userLevel: 0,
+        userLevelName: "Pro",
+      }),
+      "moonwalker · Pro",
+    );
+
+    assert.equal(
+      formatKimiUserInfo({
+        userId: "u_123",
+        nickname: "",
+        userLevel: 0,
+        userLevelName: "",
+        goodsVersion: 2,
+      }),
+      "u_123 · plan v2",
+    );
+
+    assert.equal(
+      formatKimiUserInfo({
+        userId: "u_5",
+        nickname: "moonwalker",
+        userLevel: 30,
+        userLevelName: "Vivace",
+        goodsVersion: 0,
+      }),
+      "moonwalker · Vivace (Lv 30)",
+    );
+
+    assert.equal(
+      formatKimiUserInfo({
+        userId: "u_6",
+        nickname: "moonwalker",
+        userLevel: 30,
+        userLevelName: "Vivace",
+        goodsVersion: 1.5,
+      }),
+      "moonwalker · Vivace (Lv 30)",
+    );
+  });
+
+  it("trims user_level_name in parseKimiUserInfo", () => {
+    const info = parseKimiUserInfo({
+      user_id: "u_1",
+      user_level_name: " Pro ",
+      goods_version: 2,
+    });
+    assert.equal(info?.userLevelName, "Pro");
+    assert.equal(info?.goodsVersion, 2);
   });
 });
 

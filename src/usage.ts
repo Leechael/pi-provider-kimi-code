@@ -103,7 +103,7 @@ function parseBoosterWallet(value: unknown): BoosterWalletInfo | null {
   const balanceRecord = balance as Record<string, unknown>;
   if (balanceRecord.type !== "BOOSTER") return null;
   const amount = toBigInt(balanceRecord.amount);
-  if (amount === null || amount < 0n) return null;
+  if (amount === null || amount <= 0n) return null;
 
   const amountLeft = toBigInt(balanceRecord.amountLeft);
   const monthlyLimit = parseMoney(record.monthlyChargeLimit);
@@ -173,13 +173,17 @@ function isRecordValue(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function clampRatio(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
+}
+
 function toRatio(value: unknown): number | undefined {
   if (typeof value === "number") {
-    return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : undefined;
+    return Number.isFinite(value) ? clampRatio(value) : undefined;
   }
   if (typeof value !== "string" || !value.trim()) return undefined;
   const parsed = Number(value);
-  return Number.isFinite(parsed) ? Math.max(0, Math.min(1, parsed)) : undefined;
+  return Number.isFinite(parsed) ? clampRatio(parsed) : undefined;
 }
 
 function parseQuotaEntry(value: unknown): QuotaEntry | undefined {
@@ -205,25 +209,21 @@ function parseQuotaWindows(record: Record<string, unknown>): Map<string, QuotaEn
 }
 
 function formatQuotaRow(label: string, entry: QuotaEntry, options: UsageFormatOptions): string {
-  const percent = Math.min(100, Math.max(0, Math.ceil(entry.usedRatio * 100)));
+  const percent = Math.min(100, Math.max(0, Math.round(clampRatio(entry.usedRatio) * 100)));
   const lines = [label, `${quotaBar(entry.usedRatio * 100, 100)} ${percent}% used`];
-  const reset = formatResetTime(entry.resetTime, options);
-  if (reset) lines.push(`Resets ${reset}`);
+  const reset = formatResetLine(entry.resetTime, options);
+  if (reset) lines.push(reset);
   return lines.join("\n");
 }
 
 // The kimi/code split of the monthly quota on the new plan: `code` is the
 // code-typed share of the monthly total as served, `kimi` the remainder
-// (mirrors upstream monthlyBreakdown in apps/kimi-code usage-format).
-function formatMonthlyBreakdown(
-  total: QuotaEntry,
-  windows: Map<string, QuotaEntry>,
-): string | null {
-  const code = windows.get(QUOTA_MONTH_CODE_KEY);
-  if (!code) return null;
-  const codePercent = Math.min(100, Math.max(0, Math.ceil(code.usedRatio * 100)));
-  const totalPercent = Math.min(100, Math.max(0, Math.ceil(total.usedRatio * 100)));
-  const kimiPercent = Math.max(0, totalPercent - codePercent);
+// (mirrors upstream monthlyBreakdown in usage-format.ts / planUsage.ts).
+function formatMonthlyBreakdown(total: QuotaEntry, windows: Map<string, QuotaEntry>): string {
+  const codeRatio = clampRatio(windows.get(QUOTA_MONTH_CODE_KEY)?.usedRatio ?? 0);
+  const kimiRatio = clampRatio(Math.round((total.usedRatio - codeRatio) * 1e6) / 1e6);
+  const kimiPercent = Math.round(kimiRatio * 100);
+  const codePercent = Math.round(codeRatio * 100);
   return `kimi ${kimiPercent}% · code ${codePercent}%`;
 }
 
@@ -261,9 +261,7 @@ export function parseUsageSummary(payload: unknown, options: UsageFormatOptions 
       if (!entry) continue;
       if (lines.length > 0) lines.push("");
       lines.push(...formatQuotaRow(label, entry, options).split("\n"));
-      const breakdown =
-        key === "limit_month_total" ? formatMonthlyBreakdown(entry, quotaWindows) : null;
-      if (breakdown) lines.push(breakdown);
+      if (key === "limit_month_total") lines.push(formatMonthlyBreakdown(entry, quotaWindows));
     }
   }
 
@@ -332,9 +330,20 @@ export function formatUsageRow(row: UsageRow, options: UsageFormatOptions = {}):
   const used = Math.max(0, Math.min(row.used, row.limit));
   const percent = Math.round((used / row.limit) * 100);
   const lines = [row.label, `${quotaBar(used, row.limit)} ${percent}% used`];
-  const reset = formatResetTime(row.resetTime, options);
-  if (reset) lines.push(`Resets ${reset}`);
+  const reset = formatResetLine(row.resetTime, options);
+  if (reset) lines.push(reset);
   return lines.join("\n");
+}
+
+function formatResetLine(value: unknown, options: UsageFormatOptions = {}): string | null {
+  const text = toStringValue(value);
+  if (!text) return null;
+  const date = parseDate(text);
+  if (!date) return null;
+  const now = options.now ?? new Date();
+  if (date.getTime() <= now.getTime()) return "Reset";
+  const timeZone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC";
+  return `Resets ${formatResetDate(date, now, timeZone)}`;
 }
 
 export function formatResetTime(value: unknown, options: UsageFormatOptions = {}): string | null {
@@ -345,6 +354,10 @@ export function formatResetTime(value: unknown, options: UsageFormatOptions = {}
 
   const now = options.now ?? new Date();
   const timeZone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC";
+  return formatResetDate(date, now, timeZone);
+}
+
+function formatResetDate(date: Date, now: Date, timeZone: string): string {
   const sameDay = datePart(date, timeZone) === datePart(now, timeZone);
   const time = formatTime(date, timeZone);
   const prefix = sameDay ? "" : `${formatMonthDay(date, timeZone)} at `;
@@ -486,9 +499,9 @@ export interface KimiUserInfo {
   userLevelName: string;
   email?: string;
   /**
-   * Plan generation from the managed /me profile (upstream #3921). upstream
-   * gates feedback surveys and plan-dependent surfaces by it; the monthly
-   * kimi/code quota split only exists on newer goods versions.
+   * Plan generation from the managed /me profile (upstream #3921). Distinguishes
+   * v1 plans from v2 plans (e.g. Go, Plus, Pro, Max, Ultra), where the monthly
+   * kimi/code quota split is served.
    */
   goodsVersion?: number;
 }
@@ -504,7 +517,7 @@ export function parseKimiUserInfo(payload: unknown): KimiUserInfo | null {
     userId,
     nickname: toStringValue(record.nickname) ?? "",
     userLevel: toNumber(record.user_level) ?? 0,
-    userLevelName: toStringValue(record.user_level_name) ?? "",
+    userLevelName: toStringValue(record.user_level_name)?.trim() ?? "",
     ...(email ? { email } : {}),
     ...(goodsVersion !== null ? { goodsVersion } : {}),
   };
@@ -512,10 +525,18 @@ export function parseKimiUserInfo(payload: unknown): KimiUserInfo | null {
 
 export function formatKimiUserInfo(info: KimiUserInfo): string {
   const parts = [info.nickname || info.userId];
+  const hasGoodsVersion =
+    info.goodsVersion !== undefined && Number.isInteger(info.goodsVersion) && info.goodsVersion > 0;
+  const planVersion = hasGoodsVersion ? `v${info.goodsVersion}` : null;
   if (info.userLevelName) {
+    const details: string[] = [];
+    if (info.userLevel > 0) details.push(`Lv ${info.userLevel}`);
+    if (planVersion) details.push(planVersion);
     parts.push(
-      info.userLevel > 0 ? `${info.userLevelName} (Lv ${info.userLevel})` : info.userLevelName,
+      details.length > 0 ? `${info.userLevelName} (${details.join(", ")})` : info.userLevelName,
     );
+  } else if (planVersion) {
+    parts.push(`plan ${planVersion}`);
   }
   if (info.email) parts.push(info.email);
   return parts.join(" · ");
