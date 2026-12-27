@@ -13,6 +13,7 @@ import {
   buildKimiThinkingLevelMap,
   discoverKimiModelMetadata,
   isOfficialKimiModelsUrl,
+  isKimiK3FamilyModel,
   resolveKimiModelConfig,
 } from "../src/models.ts";
 import {
@@ -529,6 +530,28 @@ describe("Kimi model pricing", () => {
     });
 
     assert.deepEqual(updated.cost, { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4 });
+  });
+
+  it("does not assign K2 highspeed pricing to unknown future K3 highspeed variants", () => {
+    const base = buildKimiModelFromConfig(DEFAULT_KIMI_CODE_CONFIG.model, "k3.9-highspeed");
+    const updated = applyKimiOAuthExtrasToModel(base, {
+      modelDisplay: "Kimi K3.9 Highspeed",
+    });
+
+    assert.deepEqual(updated.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+  });
+});
+
+describe("isKimiK3FamilyModel", () => {
+  it("matches K3 ids the catalog and Moonshot both use", () => {
+    assert.equal(isKimiK3FamilyModel("k3"), true);
+    assert.equal(isKimiK3FamilyModel("k3-256k"), true);
+    assert.equal(isKimiK3FamilyModel("k3.1-pro"), true);
+    assert.equal(isKimiK3FamilyModel("k3.1-pro-highspeed"), true);
+    assert.equal(isKimiK3FamilyModel("k3.2-flash"), true);
+    assert.equal(isKimiK3FamilyModel("kimi-k3.1-pro"), true);
+    assert.equal(isKimiK3FamilyModel("kimi-for-coding"), false);
+    assert.equal(isKimiK3FamilyModel("kimi-for-coding-highspeed"), false);
   });
 });
 
@@ -1176,6 +1199,44 @@ describe("isKimiAuthErrorMessage", () => {
       ),
       false,
     );
+  });
+
+  it("does not classify a model-window 401 as an auth failure", () => {
+    // Upstream kimi-code #7269: "k3-256k supports only 256K context" is a
+    // context overflow, not a login failure. Treating it as auth cancelled
+    // compaction and told the user to sign in again.
+    assert.equal(isKimiAuthErrorMessage("401 k3-256k supports only 256K context."), false);
+    assert.equal(isKimiAuthErrorMessage("k3-256k supports only 256k context"), false);
+    assert.equal(isKimiAuthErrorMessage("401 k3 supports only 1M context."), false);
+    // Production shape in this repo / pi-ai: status + JSON body, not the
+    // isolated SDK message field official tests decode first.
+    assert.equal(
+      isKimiAuthErrorMessage(
+        '401 {"error":{"message":"k3-256k supports only 256K context.","type":"invalid_request_error"}}',
+      ),
+      false,
+    );
+    assert.equal(
+      isKimiAuthErrorMessage('401: {"error":{"message":"k3-256k supports only 256K context."}}'),
+      false,
+    );
+  });
+
+  it("keeps 401s that only mention a window as login failures when they are not the overflow sentence", () => {
+    // Upstream negatives: extra sentence or a different subject stay auth.
+    assert.equal(
+      isKimiAuthErrorMessage(
+        "401 k3-256k supports only 256K context. Upgrade your plan to use 1M context.",
+      ),
+      true,
+    );
+    assert.equal(
+      isKimiAuthErrorMessage(
+        '401 {"error":{"message":"k3-256k supports only 256K context. Upgrade your plan to use 1M context."}}',
+      ),
+      true,
+    );
+    assert.equal(isKimiAuthErrorMessage("401 This key supports only organization context."), true);
   });
 
   it("does not classify transient or generic errors as auth failures", () => {

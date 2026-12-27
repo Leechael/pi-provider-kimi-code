@@ -84,7 +84,14 @@ import {
 } from "./constants.ts";
 import { getKimiProviderHeaders } from "./device.ts";
 import { improveKimiErrorMessage } from "./errors.ts";
-import { type KimiOAuthExtras, getKimiModelMetadata } from "./models.ts";
+import {
+  KIMI_CODING_MODEL_ID,
+  KIMI_K3_2_FLASH_MODEL_ID,
+  type KimiOAuthExtras,
+  getKimiModelMetadata,
+  hasKimiModelMetadata,
+  isKimiK3FamilyModel,
+} from "./models.ts";
 import {
   isKimiAuthErrorMessage,
   readStoredOAuthCredential,
@@ -259,6 +266,54 @@ export function mergeKimiRequestHeaders(headers?: HeaderMap): HeaderMap {
   return { ...getKimiProviderHeaders(), ...headers };
 }
 
+const KIMI_OPENAI_COMPLETIONS_COMPAT = {
+  supportsStrictMode: false,
+  supportsStore: false,
+  supportsDeveloperRole: false,
+  supportsReasoningEffort: false,
+  maxTokensField: "max_tokens",
+  thinkingFormat: "deepseek",
+} as const;
+
+function hasDiscoveredModelMetadata(metadata: KimiOAuthExtras | undefined): boolean {
+  if (!metadata) return false;
+  if (metadata.modelCatalog === undefined) return hasKimiModelMetadata(metadata);
+  const { modelCatalog: _, ...fields } = metadata;
+  return hasKimiModelMetadata(fields);
+}
+
+// pi-ai's kimi-coding catalog splits K3-style models (kimi-for-coding and K3
+// effort models: effort levels, mid-convo tool additions, openai thinking
+// format) from non-effort models (kimi-for-coding-highspeed, k3.2-flash),
+// which 400 on tool-bearing mid-conversation system messages.
+function kimiOpenAICompletionsCompat(
+  modelId: string,
+  supportEfforts: readonly string[] | undefined,
+  hasDiscoveredMetadata: boolean,
+  existingCompat: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const k3Style =
+    supportEfforts !== undefined
+      ? supportEfforts.length > 0
+      : hasDiscoveredMetadata
+        ? false
+        : modelId === KIMI_CODING_MODEL_ID ||
+          (isKimiK3FamilyModel(modelId) && modelId !== KIMI_K3_2_FLASH_MODEL_ID);
+  return {
+    ...KIMI_OPENAI_COMPLETIONS_COMPAT,
+    ...(k3Style
+      ? {
+          supportsReasoningEffort: true,
+          thinkingFormat: "openai",
+          requiresReasoningContentOnAssistantMessages: true,
+          supportsMidConvoToolAdditions: true,
+        }
+      : {}),
+    supportsMidConvoSystemMessages: true,
+    ...existingCompat,
+  };
+}
+
 function streamSimpleForProtocol(
   protocol: KimiWireProtocol,
   model: Model<Api>,
@@ -344,7 +399,12 @@ export function streamSimpleKimi(
         : undefined,
     defaultEffort: discoveredModel.defaultEffort ?? catalogMetadata?.defaultEffort,
   };
-  const wireProtocol = discoveredModel.wireProtocol ?? streamConfig.protocol;
+  const hasDiscoveredMetadata =
+    discoveredModel.supportsThinkingType !== undefined ||
+    discoveredModel.supportEfforts !== undefined ||
+    hasDiscoveredModelMetadata(catalogMetadata);
+  const wireProtocol =
+    discoveredModel.wireProtocol ?? catalogMetadata?.protocol ?? streamConfig.protocol;
   const apiProtocol = getApiProtocol(wireProtocol);
   const originalOnPayload = options?.onPayload;
   // The pi-side model id ("kimi-for-coding") is what users select via /model
@@ -352,7 +412,8 @@ export function streamSimpleKimi(
   // OAuth login (e.g. a versioned alias the server exposes) gets carried on
   // the model object via modifyModels and rewritten into the request payload
   // here so /v1/chat/completions and /v1/messages see the real wire id.
-  const wireModelId = (model as Model<Api> & { wireModelId?: unknown }).wireModelId;
+  const wireModelId =
+    (model as Model<Api> & { wireModelId?: unknown }).wireModelId ?? catalogMetadata?.wireModelId;
   const buildPatchedOptions = (apiKey: string): SimpleStreamOptions => {
     const upload: Uploader | undefined = apiKey
       ? (mimeType, data) =>
@@ -381,11 +442,7 @@ export function streamSimpleKimi(
             requestMaxTokens: options?.maxTokens,
             modelConfig,
           });
-          if (
-            typeof wireModelId === "string" &&
-            wireModelId &&
-            nextPayload.model === "kimi-for-coding"
-          ) {
+          if (typeof wireModelId === "string" && wireModelId && nextPayload.model === model.id) {
             nextPayload.model = wireModelId;
           }
         }
@@ -441,15 +498,12 @@ export function streamSimpleKimi(
               }
             : wireProtocol === "openai"
               ? {
-                  compat: {
-                    supportsStrictMode: false,
-                    supportsStore: false,
-                    maxTokensField: "max_tokens",
-                    requiresReasoningContentOnAssistantMessages: true,
-                    supportsMidConvoSystemMessages: true,
-                    supportsMidConvoToolAdditions: true,
-                    ...existingCompat,
-                  },
+                  compat: kimiOpenAICompletionsCompat(
+                    model.id,
+                    modelConfig.supportEfforts,
+                    hasDiscoveredMetadata,
+                    existingCompat,
+                  ),
                 }
               : {}),
       } as Model<Api>;

@@ -248,6 +248,175 @@ describe("applyKimiPayloadMutations", () => {
     assert.equal(properties.choice.type, undefined);
   });
 
+  it("turns boolean JSON Schema properties into objects Kimi accepts", async () => {
+    // Upstream kimi-code #6858: schemars emits `true` for any-value fields
+    // and `false` for never-matching ones. Kimi rejects non-object property
+    // schemas, so `true` becomes {} and `false` is dropped.
+    const payload: JsonRecord = {
+      messages: [{ role: "user", content: "hi" }],
+      tools: [
+        {
+          type: "function",
+          function: {
+            name: "search",
+            parameters: {
+              type: "object",
+              properties: {
+                extra: true,
+                never: false,
+                nested: {
+                  type: "object",
+                  properties: {
+                    any: true,
+                    none: false,
+                    keep: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      ],
+    };
+
+    await applyKimiPayloadMutations(payload, baseCtx({ api: "openai-completions" }));
+
+    const tools = payload.tools as JsonRecord[];
+    const fn = (tools[0] as JsonRecord).function as JsonRecord;
+    const properties = (fn.parameters as JsonRecord).properties as Record<string, unknown>;
+    assert.deepEqual(properties.extra, {});
+    assert.equal("never" in properties, false);
+    const nested = properties.nested as JsonRecord;
+    const nestedProperties = nested.properties as Record<string, unknown>;
+    assert.deepEqual(nestedProperties.any, {});
+    assert.equal("none" in nestedProperties, false);
+    assert.deepEqual(nestedProperties.keep, { type: "string" });
+  });
+
+  it("normalizes boolean schemas in $defs/definitions and prunes dropped required names", async () => {
+    const payload: JsonRecord = {
+      messages: [{ role: "user", content: "hi" }],
+      tools: [
+        {
+          type: "function",
+          function: {
+            name: "search",
+            parameters: {
+              type: "object",
+              properties: {
+                keep: { type: "string" },
+                nope: false,
+              },
+              required: ["keep", "nope"],
+              $defs: {
+                JsonValue: true,
+                Nested: {
+                  type: "object",
+                  properties: {
+                    ok: true,
+                    never: false,
+                  },
+                  required: ["ok", "never"],
+                },
+              },
+              definitions: {
+                OnlyNever: {
+                  type: "object",
+                  properties: {
+                    blocked: false,
+                  },
+                  required: ["blocked"],
+                },
+              },
+            },
+          },
+        },
+      ],
+    };
+
+    await applyKimiPayloadMutations(payload, baseCtx({ api: "openai-completions" }));
+
+    const tools = payload.tools as JsonRecord[];
+    const params = ((tools[0] as JsonRecord).function as JsonRecord).parameters as JsonRecord;
+    const properties = params.properties as Record<string, unknown>;
+    assert.deepEqual(properties, { keep: { type: "string" } });
+    assert.deepEqual(params.required, ["keep"]);
+
+    const defs = params.$defs as Record<string, unknown>;
+    assert.deepEqual(defs.JsonValue, {});
+    assert.deepEqual(defs.Nested, {
+      type: "object",
+      properties: { ok: {} },
+      required: ["ok"],
+    });
+
+    const definitions = params.definitions as Record<string, unknown>;
+    assert.deepEqual(definitions.OnlyNever, {
+      type: "object",
+      properties: {},
+    });
+    assert.equal("required" in (definitions.OnlyNever as JsonRecord), false);
+  });
+
+  it("normalizes and optimizes mid-conversation system tool additions", async () => {
+    const repeatedSubSchema = {
+      type: "object",
+      description: "Repeated metadata object description used to trigger schema deduplication",
+      properties: {
+        id: { type: "string", description: "Stable identifier for this nested item" },
+        label: { type: "string", description: "Display label for this nested item" },
+        notes: { type: "string", description: "Additional details for this nested item" },
+      },
+    };
+    const bigProperties: Record<string, unknown> = {
+      mode: { enum: ["fast", "deep"] },
+      extra: true,
+      never: false,
+    };
+    for (let i = 0; i < 60; i++) {
+      bigProperties[`item_${i}`] = JSON.parse(JSON.stringify(repeatedSubSchema));
+    }
+
+    const payload: JsonRecord = {
+      messages: [
+        { role: "user", content: "hi" },
+        {
+          role: "system",
+          content: "added tools",
+          tools: [
+            {
+              type: "function",
+              function: {
+                name: "late_tool",
+                parameters: {
+                  type: "object",
+                  properties: bigProperties,
+                  required: ["mode", "never"],
+                },
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    await applyKimiPayloadMutations(payload, baseCtx({ api: "openai-completions" }));
+
+    const systemMsg = (payload.messages as JsonRecord[])[1] as JsonRecord;
+    const lateTool = (systemMsg.tools as JsonRecord[])[0] as JsonRecord;
+    const params = (lateTool.function as JsonRecord).parameters as JsonRecord;
+    const properties = params.properties as Record<string, unknown>;
+    assert.deepEqual(properties.mode, { type: "string", enum: ["fast", "deep"] });
+    assert.deepEqual(properties.extra, {});
+    assert.equal("never" in properties, false);
+    assert.deepEqual(params.required, ["mode"]);
+    assert.ok(
+      params.$defs && typeof params.$defs === "object",
+      "expected optimizeToolSchemas to extract repeated $defs",
+    );
+    assert.equal(typeof (properties.item_0 as JsonRecord).$ref, "string");
+  });
+
   it("uploads inline base64 images in anthropic payloads and rewrites source type to 'url'", async () => {
     const upload = async () => "ms://anthropic-id";
     const payload: JsonRecord = {
@@ -1632,8 +1801,18 @@ describe("streamSimpleKimi", () => {
           { apiKey: "test-key" },
         ),
       );
+      await collectAsyncIterable(
+        streamSimpleKimi(
+          streamModel({
+            id: "kimi-for-coding-highspeed",
+            api: "openai-completions" as Api,
+          }),
+          { messages: [] },
+          { apiKey: "test-key" },
+        ),
+      );
       const custom = streamModel({
-        id: "kimi-for-coding-highspeed",
+        id: "k3.1-pro",
         api: "openai-completions" as Api,
       }) as Model<Api> & { compat?: Record<string, unknown> };
       custom.compat = { supportsMidConvoToolAdditions: false, thinkingFormat: "deepseek" };
@@ -1647,7 +1826,10 @@ describe("streamSimpleKimi", () => {
     assert.deepEqual(seen[0]?.compat, {
       supportsStrictMode: false,
       supportsStore: false,
+      supportsDeveloperRole: false,
+      supportsReasoningEffort: true,
       maxTokensField: "max_tokens",
+      thinkingFormat: "openai",
       requiresReasoningContentOnAssistantMessages: true,
       supportsMidConvoSystemMessages: true,
       supportsMidConvoToolAdditions: true,
@@ -1655,11 +1837,22 @@ describe("streamSimpleKimi", () => {
     assert.deepEqual(seen[1]?.compat, {
       supportsStrictMode: false,
       supportsStore: false,
+      supportsDeveloperRole: false,
+      supportsReasoningEffort: false,
       maxTokensField: "max_tokens",
+      thinkingFormat: "deepseek",
+      supportsMidConvoSystemMessages: true,
+    });
+    assert.deepEqual(seen[2]?.compat, {
+      supportsStrictMode: false,
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      supportsReasoningEffort: true,
+      maxTokensField: "max_tokens",
+      thinkingFormat: "deepseek",
       requiresReasoningContentOnAssistantMessages: true,
       supportsMidConvoSystemMessages: true,
       supportsMidConvoToolAdditions: false,
-      thinkingFormat: "deepseek",
     });
   });
 
@@ -1703,6 +1896,215 @@ describe("streamSimpleKimi", () => {
     assert.equal(capturedWithCap.store, undefined);
     assert.equal(capturedWithCap.max_tokens, undefined);
     assert.equal(capturedWithCap.max_completion_tokens, 4096);
+  });
+
+  it("rewrites wireModelId for K3-family models, not only kimi-for-coding", async () => {
+    setStoreResolvedKimiConfig({
+      model: defaultModelConfig,
+      protocol: "openai",
+      uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
+    });
+    const model = streamModel({
+      id: "k3.1-pro",
+      api: "openai-completions" as Api,
+    }) as Model<Api> & { wireModelId?: string };
+    model.wireModelId = "k3.1-pro-alias";
+    const payload = await capturePayload(model);
+    assert.equal(payload.model, "k3.1-pro-alias");
+  });
+
+  it("does not inject thinking disabled when options.reasoning is omitted on non-effort openai models", async () => {
+    setStoreResolvedKimiConfig({
+      model: defaultModelConfig,
+      modelExtras: {
+        modelCatalogVersion: 1,
+        modelCatalog: {
+          "k3.2-flash": {
+            wireModelId: "k3.2-flash",
+            supportsThinkingType: "both",
+          },
+        },
+      },
+      protocol: "openai",
+      uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
+    });
+
+    const captureWithOptions = async (
+      model: Model<Api>,
+      extraOptions: { reasoning?: ThinkingLevel } = {},
+    ): Promise<JsonRecord> => {
+      let captured: JsonRecord | undefined;
+      await collectAsyncIterable(
+        streamSimpleKimi(
+          model,
+          { messages: [] },
+          {
+            apiKey: "test-key",
+            ...extraOptions,
+            onPayload: (payload) => {
+              captured = payload as JsonRecord;
+              throw new Error("payload captured");
+            },
+          },
+        ),
+      );
+      assert.ok(captured);
+      return captured;
+    };
+
+    const highspeedOmitted = await captureWithOptions(
+      streamModel({ id: "kimi-for-coding-highspeed", api: "openai-completions" as Api }),
+    );
+    assert.equal(highspeedOmitted.thinking, undefined);
+
+    const flashOmitted = await captureWithOptions(
+      streamModel({ id: "k3.2-flash", api: "openai-completions" as Api }),
+    );
+    assert.equal(flashOmitted.thinking, undefined);
+
+    const flashOff = await captureWithOptions(
+      streamModel({ id: "k3.2-flash", api: "openai-completions" as Api }),
+      { reasoning: "off" as ThinkingLevel },
+    );
+    assert.deepEqual(flashOff.thinking, { type: "disabled" });
+
+    const extraBodyPayload: JsonRecord = {
+      messages: [{ role: "user", content: "hi" }],
+      extra_body: { thinking: { type: "disabled" } },
+    };
+    await applyKimiPayloadMutations(
+      extraBodyPayload,
+      baseCtx({
+        api: "openai-completions",
+        modelConfig: { ...defaultModelConfig, supportsThinkingType: "both" },
+      }),
+    );
+    assert.deepEqual(extraBodyPayload.thinking, { type: "disabled" });
+  });
+
+  it("classifies discovered k3.2-flash without supportEfforts as non-K3-style and undiscovered kimi-for-coding as K3-style", async () => {
+    setStoreResolvedKimiConfig({
+      model: defaultModelConfig,
+      modelExtras: {
+        modelCatalogVersion: 1,
+        modelCatalog: {
+          "k3.2-flash": {
+            wireModelId: "k3.2-flash",
+            supportsThinkingType: "both",
+          },
+        },
+      },
+      protocol: "openai",
+      uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
+    });
+    const seen: Array<Model<Api> & { compat?: Record<string, unknown> }> = [];
+    const restore = overrideStreamSimpleForTests("openai", ((model: Model<Api>) => {
+      seen.push(model as Model<Api> & { compat?: Record<string, unknown> });
+      throw new Error("captured model");
+    }) as never);
+    try {
+      await collectAsyncIterable(
+        streamSimpleKimi(
+          streamModel({ id: "k3.2-flash", api: "openai-completions" as Api }),
+          { messages: [] },
+          { apiKey: "test-key" },
+        ),
+      );
+      await collectAsyncIterable(
+        streamSimpleKimi(
+          streamModel({ id: "kimi-for-coding", api: "openai-completions" as Api }),
+          { messages: [] },
+          { apiKey: "test-key" },
+        ),
+      );
+    } finally {
+      restore();
+    }
+    assert.equal(seen[0]?.compat?.supportsReasoningEffort, false);
+    assert.equal(seen[0]?.compat?.thinkingFormat, "deepseek");
+    assert.equal(seen[0]?.compat?.supportsMidConvoToolAdditions, undefined);
+    assert.equal(seen[1]?.compat?.supportsReasoningEffort, true);
+    assert.equal(seen[1]?.compat?.thinkingFormat, "openai");
+    assert.equal(seen[1]?.compat?.supportsMidConvoToolAdditions, true);
+  });
+
+  it("falls back to catalogMetadata wireModelId and protocol when model lacks them", async () => {
+    setStoreResolvedKimiConfig({
+      model: defaultModelConfig,
+      modelExtras: {
+        modelCatalogVersion: 1,
+        modelCatalog: {
+          "k3.1-pro": {
+            wireModelId: "k3.1-pro-catalog-alias",
+            protocol: "responses",
+          },
+        },
+      },
+      protocol: "openai",
+      uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
+    });
+    const seen: Model<Api>[] = [];
+    const restore = overrideStreamSimpleForTests("responses", ((model: Model<Api>) => {
+      seen.push(model);
+      throw new Error("captured model");
+    }) as never);
+    try {
+      await collectAsyncIterable(
+        streamSimpleKimi(
+          streamModel({ id: "k3.1-pro", api: "openai-completions" as Api }),
+          { messages: [] },
+          { apiKey: "test-key" },
+        ),
+      );
+    } finally {
+      restore();
+    }
+    assert.equal(seen[0]?.api, "openai-responses");
+
+    setStoreResolvedKimiConfig({
+      model: defaultModelConfig,
+      modelExtras: {
+        modelCatalogVersion: 1,
+        modelCatalog: {
+          "k3.1-pro": {
+            wireModelId: "k3.1-pro-catalog-alias",
+            protocol: "openai",
+          },
+        },
+      },
+      protocol: "anthropic",
+      uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
+    });
+    const payload = await capturePayload(
+      streamModel({ id: "k3.1-pro", api: "anthropic-messages" as Api }),
+    );
+    assert.equal(payload.model, "k3.1-pro-catalog-alias");
+  });
+
+  it("does not treat k3.2-flash as K3-style when discovery lists no efforts", async () => {
+    setStoreResolvedKimiConfig({
+      model: defaultModelConfig,
+      protocol: "openai",
+      uploads: DEFAULT_KIMI_CODE_CONFIG.uploads,
+    });
+    const seen: Array<Model<Api> & { compat?: Record<string, unknown> }> = [];
+    const restore = overrideStreamSimpleForTests("openai", ((model: Model<Api>) => {
+      seen.push(model as Model<Api> & { compat?: Record<string, unknown> });
+      throw new Error("captured model");
+    }) as never);
+    try {
+      const flash = streamModel({
+        id: "k3.2-flash",
+        api: "openai-completions" as Api,
+      }) as Model<Api> & { supportEfforts?: string[] };
+      flash.supportEfforts = [];
+      await collectAsyncIterable(streamSimpleKimi(flash, { messages: [] }, { apiKey: "test-key" }));
+    } finally {
+      restore();
+    }
+    assert.equal(seen[0]?.compat?.supportsReasoningEffort, false);
+    assert.equal(seen[0]?.compat?.thinkingFormat, "deepseek");
+    assert.equal(seen[0]?.compat?.supportsMidConvoToolAdditions, undefined);
   });
 
   it("resolves per-model metadata from modelExtras without leaking kimi-for-coding", async () => {
