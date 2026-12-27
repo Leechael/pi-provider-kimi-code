@@ -527,6 +527,97 @@ describe("formatKimiUserInfo", () => {
       "u_123",
     );
   });
+
+  it("includes v1/v2 plan version from goodsVersion when positive integer", () => {
+    assert.equal(
+      formatKimiUserInfo({
+        userId: "u_1",
+        nickname: "moonwalker",
+        userLevel: 27,
+        userLevelName: "Allegro",
+        goodsVersion: 1,
+      }),
+      "moonwalker · Allegro (Lv 27, v1)",
+    );
+
+    for (const tier of ["Go", "Plus", "Pro", "Max", "Ultra"]) {
+      assert.equal(
+        formatKimiUserInfo({
+          userId: "u_2",
+          nickname: "moonwalker",
+          userLevel: 20,
+          userLevelName: tier,
+          email: "user@example.com",
+          goodsVersion: 2,
+        }),
+        `moonwalker · ${tier} (Lv 20, v2) · user@example.com`,
+      );
+    }
+
+    assert.equal(
+      formatKimiUserInfo({
+        userId: "u_3",
+        nickname: "moonwalker",
+        userLevel: 0,
+        userLevelName: "Go",
+        goodsVersion: 2,
+      }),
+      "moonwalker · Go (v2)",
+    );
+
+    assert.equal(
+      formatKimiUserInfo({
+        userId: "u_4",
+        nickname: "moonwalker",
+        userLevel: 0,
+        userLevelName: "Pro",
+      }),
+      "moonwalker · Pro",
+    );
+
+    assert.equal(
+      formatKimiUserInfo({
+        userId: "u_123",
+        nickname: "",
+        userLevel: 0,
+        userLevelName: "",
+        goodsVersion: 2,
+      }),
+      "u_123 · plan v2",
+    );
+
+    assert.equal(
+      formatKimiUserInfo({
+        userId: "u_5",
+        nickname: "moonwalker",
+        userLevel: 30,
+        userLevelName: "Vivace",
+        goodsVersion: 0,
+      }),
+      "moonwalker · Vivace (Lv 30)",
+    );
+
+    assert.equal(
+      formatKimiUserInfo({
+        userId: "u_6",
+        nickname: "moonwalker",
+        userLevel: 30,
+        userLevelName: "Vivace",
+        goodsVersion: 1.5,
+      }),
+      "moonwalker · Vivace (Lv 30)",
+    );
+  });
+
+  it("trims user_level_name in parseKimiUserInfo", () => {
+    const info = parseKimiUserInfo({
+      user_id: "u_1",
+      user_level_name: " Pro ",
+      goods_version: 2,
+    });
+    assert.equal(info?.userLevelName, "Pro");
+    assert.equal(info?.goodsVersion, 2);
+  });
 });
 
 describe("buildKimiUserInfoUrl", () => {

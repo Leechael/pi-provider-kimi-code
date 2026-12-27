@@ -499,9 +499,9 @@ export interface KimiUserInfo {
   userLevelName: string;
   email?: string;
   /**
-   * Plan generation from the managed /me profile (upstream #3921). upstream
-   * gates feedback surveys and plan-dependent surfaces by it; the monthly
-   * kimi/code quota split only exists on newer goods versions.
+   * Plan generation from the managed /me profile (upstream #3921). Distinguishes
+   * v1 plans from v2 plans (e.g. Go, Plus, Pro, Max, Ultra), where the monthly
+   * kimi/code quota split is served.
    */
   goodsVersion?: number;
 }
@@ -517,7 +517,7 @@ export function parseKimiUserInfo(payload: unknown): KimiUserInfo | null {
     userId,
     nickname: toStringValue(record.nickname) ?? "",
     userLevel: toNumber(record.user_level) ?? 0,
-    userLevelName: toStringValue(record.user_level_name) ?? "",
+    userLevelName: toStringValue(record.user_level_name)?.trim() ?? "",
     ...(email ? { email } : {}),
     ...(goodsVersion !== null ? { goodsVersion } : {}),
   };
@@ -525,10 +525,18 @@ export function parseKimiUserInfo(payload: unknown): KimiUserInfo | null {
 
 export function formatKimiUserInfo(info: KimiUserInfo): string {
   const parts = [info.nickname || info.userId];
+  const hasGoodsVersion =
+    info.goodsVersion !== undefined && Number.isInteger(info.goodsVersion) && info.goodsVersion > 0;
+  const planVersion = hasGoodsVersion ? `v${info.goodsVersion}` : null;
   if (info.userLevelName) {
+    const details: string[] = [];
+    if (info.userLevel > 0) details.push(`Lv ${info.userLevel}`);
+    if (planVersion) details.push(planVersion);
     parts.push(
-      info.userLevel > 0 ? `${info.userLevelName} (Lv ${info.userLevel})` : info.userLevelName,
+      details.length > 0 ? `${info.userLevelName} (${details.join(", ")})` : info.userLevelName,
     );
+  } else if (planVersion) {
+    parts.push(`plan ${planVersion}`);
   }
   if (info.email) parts.push(info.email);
   return parts.join(" · ");
