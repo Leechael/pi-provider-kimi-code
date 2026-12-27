@@ -1,5 +1,5 @@
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth } from "../text-width.ts";
 
 import { PROVIDER_ID, getBaseUrl, normalizeKimiBaseV1 } from "../constants.ts";
 import { getKimiProviderHeaders } from "../device.ts";
@@ -103,7 +103,7 @@ export async function fetchWithAuthRetry(
 
 export function textComponent(text: string) {
   return {
-    render: (width: number) => text.split("\n").map((line) => truncateToWidth(line, width, "…")),
+    render: (width: number) => text.split(/\r?\n/).map((line) => truncateToWidth(line, width, "…")),
     invalidate: () => {},
   };
 }

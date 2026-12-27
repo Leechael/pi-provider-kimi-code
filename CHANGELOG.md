@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Oh My Pi (omp) 19+ support. `/kimi-settings` now uses the portable selector and input dialogs shared by Pi and omp, and tool renderers use host-neutral ANSI text utilities instead of the removed legacy TUI component API.
+
 ### Fixed
 
 - A Kimi 401 of the form `k3-256k supports only 256K context` is treated as context overflow, not an auth failure — including the flattened `401 {json}` / `401: {json}` shapes pi-ai actually emits. Extra text (`Upgrade your plan…`) still stays a login failure (upstream kimi-code #7269).

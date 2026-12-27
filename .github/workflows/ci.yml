@@ -5,6 +5,8 @@ on:
   push:
     branches:
       - main
+  schedule:
+    - cron: "0 6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -17,9 +19,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pi-version:
-          - 1.5.0
-    name: test (pi ${{ matrix.pi-version }})
+        include:
+          - host: pi
+            version: "1.5.0"
+            primary: true
+          - host: pi
+            version: latest
+            primary: false
+          - host: omp
+            version: latest
+            primary: false
+    name: test (${{ matrix.host }} ${{ matrix.version }})
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -30,17 +40,30 @@ jobs:
           node-version: "24"
           cache: npm
 
+      - name: Setup Bun
+        if: matrix.host == 'omp'
+        uses: oven-sh/setup-bun@v2
+
+      - name: Test Oh My Pi compatibility
+        if: matrix.host == 'omp'
+        env:
+          OMP_VERSION: ${{ matrix.version }}
+        run: node scripts/ci-omp-smoke.mjs
+
       - name: Install dependencies
+        if: matrix.host == 'pi'
         run: npm ci
 
       - name: Install matrix Pi packages
+        if: matrix.host == 'pi'
         run: |
           npm install --no-save --package-lock=false \
-            @earendil-works/pi-ai@${{ matrix.pi-version }} \
-            @earendil-works/pi-coding-agent@${{ matrix.pi-version }} \
-            @earendil-works/pi-tui@${{ matrix.pi-version }}
+            @earendil-works/pi-ai@${{ matrix.version }} \
+            @earendil-works/pi-coding-agent@${{ matrix.version }} \
+            @earendil-works/pi-tui@${{ matrix.version }}
 
       - name: Test with coverage
+        if: matrix.host == 'pi'
         id: coverage
         shell: bash
         run: |
@@ -75,22 +98,25 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Type check
+        if: matrix.host == 'pi'
         id: typecheck
         continue-on-error: true
         run: npm run check
 
       - name: Lint
+        if: matrix.host == 'pi'
         id: lint
         continue-on-error: true
         run: npm run lint
 
       - name: Format check
+        if: matrix.host == 'pi'
         id: format
         continue-on-error: true
         run: npm run format:check
 
       - name: Package size
-        if: matrix.pi-version == '1.5.0'
+        if: matrix.primary
         id: package
         shell: bash
         run: |
@@ -118,7 +144,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Comment coverage and package size
-        if: always() && matrix.pi-version == '1.5.0' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        if: always() && matrix.primary && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/github-script@v9
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -153,9 +179,9 @@ jobs:
             }
 
       - name: Fail on coverage test failure
-        if: steps.coverage.outputs.status != '0'
+        if: matrix.host == 'pi' && steps.coverage.outputs.status != '0'
         run: exit 1
 
       - name: Fail on check failure
-        if: steps.typecheck.outcome != 'success' || steps.lint.outcome != 'success' || steps.format.outcome != 'success'
+        if: matrix.host == 'pi' && (steps.typecheck.outcome != 'success' || steps.lint.outcome != 'success' || steps.format.outcome != 'success')
         run: exit 1

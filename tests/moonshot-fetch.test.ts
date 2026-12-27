@@ -6,7 +6,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { buildMoonshotFetchTool } from "../src/tools/moonshot.ts";
 import { getKimiBaseV1 } from "../src/tools/common.ts";
 
-function renderText(component: { render: (width: number) => string[] }): string {
+function renderText(component: { render: (width: number) => readonly string[] }): string {
   return component.render(80).join("\n");
 }
 

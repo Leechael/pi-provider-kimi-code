@@ -17,6 +17,7 @@ import {
   mergeKimiRequestHeaders,
   overrideStreamSimpleForTests,
   resolveKimiApiKey,
+  resolveStreamSimpleImpls,
   setStoreResolvedKimiConfig,
   streamSimpleKimi,
 } from "../src/stream.ts";
@@ -2242,5 +2243,51 @@ describe("filterEmptyResponseStream", () => {
     releaseTextEnd?.();
     assert.deepEqual(await iterator.next(), { value: events[2], done: false });
     assert.deepEqual(await iterator.next(), { value: undefined, done: true });
+  });
+});
+
+describe("resolveStreamSimpleImpls", () => {
+  const fakeStream = (() => {
+    throw new Error("not invoked");
+  }) as never;
+  const altStream = (() => {
+    throw new Error("not invoked");
+  }) as never;
+
+  it("uses omp's root streamSimple when isBuiltinApi is exported and per-API entry points are absent", () => {
+    const resolved = resolveStreamSimpleImpls({
+      isBuiltinApi: () => true,
+      streamSimple: fakeStream,
+      anthropicMessagesApi: () => ({ streamSimple: altStream }),
+    });
+
+    assert.equal(resolved.openai, fakeStream);
+    assert.equal(resolved.anthropic, altStream);
+    assert.equal(resolved.responses, fakeStream);
+  });
+
+  it("ignores a root streamSimple when isBuiltinApi is absent so upstream pi falls through to lazyApi", () => {
+    const lazyStream = (() => {
+      throw new Error("lazy");
+    }) as never;
+    const resolved = resolveStreamSimpleImpls({
+      streamSimple: fakeStream,
+      lazyApi: () => ({ streamSimple: lazyStream }),
+    });
+
+    assert.equal(resolved.openai, lazyStream);
+    assert.equal(resolved.anthropic, lazyStream);
+    assert.equal(resolved.responses, lazyStream);
+  });
+
+  it("resolves legacy pi <=0.79 globals and leaves responses undefined when unavailable", () => {
+    const resolved = resolveStreamSimpleImpls({
+      streamSimpleOpenAICompletions: fakeStream,
+      streamSimpleAnthropic: altStream,
+    });
+
+    assert.equal(resolved.openai, fakeStream);
+    assert.equal(resolved.anthropic, altStream);
+    assert.equal(resolved.responses, undefined);
   });
 });
