@@ -1762,6 +1762,93 @@ describe("extension tool registration", () => {
       ["moonshot_search"],
     );
   });
+
+  it("renders custom TUI component and persists changes when ctx.ui.custom is available", async () => {
+    const cwd = tempDir("kimi-extension-cwd");
+    const configPath = getProjectKimiCodeConfigPath(cwd);
+    mkdirSync(join(configPath, ".."), { recursive: true });
+    writeFileSync(configPath, JSON.stringify(DEFAULT_KIMI_CODE_CONFIG), "utf8");
+    const { commands, getActiveTools, pi, setActiveTools } = makePi();
+    setActiveTools(["shell"]);
+
+    const originalFetch = globalThis.fetch;
+    const originalKimiApiKey = process.env.KIMI_API_KEY;
+    process.env.KIMI_API_KEY = "test-key";
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/me")) {
+        return new Response(
+          JSON.stringify({ user_id: "u_1", nickname: "alice", user_level_name: "Plus" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/models")) {
+        return new Response(JSON.stringify({ data: [{ id: "kimi-for-coding" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          usages: {
+            limit_5h: { used_ratio: 0.25 },
+            limit_7d: { used_ratio: 0.5 },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    let reloaded = 0;
+    let renderedText = "";
+    try {
+      await withCwd(cwd, () => loadKimiExtension(pi));
+      const kimiCommand = commands.get("kimi-settings");
+      assert.ok(kimiCommand);
+
+      await kimiCommand.handler("", {
+        cwd,
+        mode: "tui",
+        reload: async () => {
+          reloaded += 1;
+        },
+        ui: {
+          notify: () => {},
+          custom: async (factory: (...args: unknown[]) => unknown) => {
+            await new Promise<void>((resolve) => {
+              const plainTheme = {
+                fg: (_c: string, text: string) => text,
+                bold: (text: string) => text,
+              };
+              const comp = factory({ requestRender: () => {} }, plainTheme, undefined, () =>
+                resolve(),
+              ) as { render(w: number): string[]; handleInput(data: string): void };
+              // Toggle Search tool enabled, switch Protocol to anthropic, then close
+              comp.handleInput(" ");
+              comp.handleInput("j");
+              comp.handleInput("j");
+              comp.handleInput("j");
+              comp.handleInput(" ");
+              renderedText = comp.render(100).join("\n");
+              comp.handleInput("\x1b");
+            });
+          },
+        },
+      } as unknown as ExtensionCommandContext);
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (originalKimiApiKey === undefined) delete process.env.KIMI_API_KEY;
+      else process.env.KIMI_API_KEY = originalKimiApiKey;
+    }
+
+    assert.match(renderedText, /Kimi Code Settings/);
+    assert.match(renderedText, /anthropic/);
+    assert.equal(reloaded, 1);
+    const saved = JSON.parse(readFileSync(configPath, "utf8"));
+    assert.equal(saved.tools.moonshot_search.enabled, true);
+    assert.equal(saved.protocol, "anthropic");
+    assert.deepEqual(getActiveTools(), ["shell", "moonshot_search"]);
+  });
 });
 
 type PiAiCompatModule = {

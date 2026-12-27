@@ -27,6 +27,10 @@ function normalizeTerminalLine(text: string): string {
   return copyFrom === 0 ? text : out + text.slice(copyFrom);
 }
 
+export function visibleTextWidth(text: string): number {
+  return stringWidth(normalizeTerminalLine(text));
+}
+
 // Keep tool renderers independent of either host's TUI component API.
 export function truncateToWidth(text: string, width: number, ellipsis = "…"): string {
   if (width <= 0) return "";

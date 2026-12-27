@@ -36,6 +36,7 @@ import {
   KIMI_TOOL_NAMES,
   loadHomeKimiCodeConfig,
   loadKimiCodeConfig,
+  loadKimiCodeConfigSources,
   loadProjectKimiCodeConfig,
   saveHomeKimiCodeConfig,
   saveProjectKimiCodeConfig,
@@ -79,6 +80,7 @@ import {
   formatScopeDescription,
   parseByteSizeInput,
 } from "./src/settings-ui.ts";
+import { KimiSettingsTuiComponent } from "./src/settings-tui.ts";
 import { setStoreResolvedKimiConfig, streamSimpleKimi } from "./src/stream.ts";
 import {
   fetchKimiUsageSnapshot,
@@ -191,11 +193,13 @@ async function discoverModelExtras(state: KimiRuntimeState): Promise<boolean> {
   return refreshModelExtras(state, refreshedToken);
 }
 
-async function openSettingsMenu(
+async function refreshSettingsSnapshots(
   pi: ExtensionAPI,
-  ctx: ExtensionCommandContext,
   state: KimiRuntimeState,
-): Promise<void> {
+): Promise<{
+  usageSnapshot: Awaited<ReturnType<typeof fetchKimiUsageSnapshot>>;
+  userInfoSnapshot: Awaited<ReturnType<typeof fetchKimiUserInfoSnapshot>>;
+}> {
   const modelDiscoveryToken = getKimiUsageToken();
   const [usageSnapshot, userInfoSnapshot, initialModelsRefreshed] = await Promise.all([
     fetchKimiUsageSnapshot(),
@@ -207,18 +211,87 @@ async function openSettingsMenu(
   if (!modelsRefreshed && refreshedToken && refreshedToken !== modelDiscoveryToken) {
     modelsRefreshed = await refreshModelExtras(state);
   }
-  if (modelsRefreshed) await registerKimiProvider(pi, state);
-  const usage = usageSnapshot.summary;
-  const account = userInfoSnapshot.summary;
+  if (modelsRefreshed) {
+    try {
+      await registerKimiProvider(pi, state);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!message.startsWith(STALE_EXTENSION_RUNTIME_PREFIX)) throw error;
+    }
+  }
+  return { usageSnapshot, userInfoSnapshot };
+}
 
+async function openSettingsMenu(
+  pi: ExtensionAPI,
+  ctx: ExtensionCommandContext,
+  state: KimiRuntimeState,
+): Promise<void> {
   const projectTrusted = await isKimiProjectConfigApproved(ctx, ctx.cwd);
-  const homeDraft = loadHomeKimiCodeConfig(os.homedir());
+  const home = os.homedir();
+  const homeDraft = loadHomeKimiCodeConfig(home);
   const drafts: Record<KimiConfigScope, KimiCodeConfig> = {
     project: projectTrusted ? loadProjectKimiCodeConfig(ctx.cwd) : homeDraft,
     home: homeDraft,
   };
   let scope: KimiConfigScope = projectTrusted ? "project" : "home";
   let dirty = false;
+
+  const saveScope = async (targetScope: KimiConfigScope, config: KimiCodeConfig) => {
+    saveScopeKimiCodeConfig(targetScope, ctx.cwd, config);
+    await applyEffectiveKimiRuntimeConfig(pi, state, ctx.cwd, {
+      updateActiveTools: true,
+      projectTrusted: targetScope === "project" ? true : projectTrusted,
+    });
+    dirty = true;
+  };
+
+  if (typeof ctx.ui.custom === "function") {
+    let sources = loadKimiCodeConfigSources({
+      cwd: ctx.cwd,
+      home,
+      includeProject: projectTrusted,
+    });
+    let activeComponent: KimiSettingsTuiComponent | undefined;
+
+    await ctx.ui.custom<void>((tui, theme, keybindings, done) => {
+      activeComponent = new KimiSettingsTuiComponent({
+        cwd: ctx.cwd,
+        home,
+        projectTrusted,
+        initialScope: scope,
+        drafts,
+        getEffectiveConfig: () => state.config,
+        getSources: () => sources,
+        onSave: async (targetScope, config) => {
+          await saveScope(targetScope, config);
+          sources = loadKimiCodeConfigSources({
+            cwd: ctx.cwd,
+            home,
+            includeProject: targetScope === "project" ? true : projectTrusted,
+          });
+        },
+        onRefresh: async () => {
+          const { usageSnapshot, userInfoSnapshot } = await refreshSettingsSnapshots(pi, state);
+          return { account: userInfoSnapshot, usage: usageSnapshot };
+        },
+        onClose: () => done(undefined),
+        theme,
+        tui,
+        keybindings,
+      });
+      return activeComponent as never;
+    });
+
+    await activeComponent?.waitForPendingSaves();
+    activeComponent?.dispose();
+    if (dirty) await ctx.reload();
+    return;
+  }
+
+  const { usageSnapshot, userInfoSnapshot } = await refreshSettingsSnapshots(pi, state);
+  const usage = usageSnapshot.summary;
+  const account = userInfoSnapshot.summary;
 
   const toolLabel = (toolName: KimiToolName) => {
     if (toolName === "moonshot_search") return "Search tool";
@@ -234,12 +307,7 @@ async function openSettingsMenu(
 
   const save = async () => {
     try {
-      saveScopeKimiCodeConfig(scope, ctx.cwd, drafts[scope]);
-      await applyEffectiveKimiRuntimeConfig(pi, state, ctx.cwd, {
-        updateActiveTools: true,
-        projectTrusted: scope === "project" ? true : projectTrusted,
-      });
-      dirty = true;
+      await saveScope(scope, drafts[scope]);
     } catch (error: unknown) {
       ctx.ui.notify((error as Error).message, "error");
     }
