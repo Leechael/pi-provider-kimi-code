@@ -496,10 +496,39 @@ describe("Kimi model pricing", () => {
       "kimi-for-coding-highspeed",
     );
     const k3 = buildKimiModelFromConfig(DEFAULT_KIMI_CODE_CONFIG.model, "k3");
+    const k3_256k = buildKimiModelFromConfig(DEFAULT_KIMI_CODE_CONFIG.model, "k3-256k");
+    const k3_1Pro = buildKimiModelFromConfig(DEFAULT_KIMI_CODE_CONFIG.model, "k3.1-pro");
+    const k3_1ProHighSpeed = buildKimiModelFromConfig(
+      DEFAULT_KIMI_CODE_CONFIG.model,
+      "k3.1-pro-highspeed",
+    );
+    const k3_2Flash = buildKimiModelFromConfig(DEFAULT_KIMI_CODE_CONFIG.model, "k3.2-flash");
 
     assert.deepEqual(standard.cost, { input: 0.95, output: 4, cacheRead: 0.19, cacheWrite: 0.95 });
     assert.deepEqual(highSpeed.cost, { input: 1.9, output: 8, cacheRead: 0.38, cacheWrite: 1.9 });
     assert.deepEqual(k3.cost, { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3 });
+    assert.deepEqual(k3_256k.cost, { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3 });
+    assert.deepEqual(k3_1Pro.cost, { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2 });
+    assert.deepEqual(k3_1ProHighSpeed.cost, {
+      input: 4,
+      output: 20,
+      cacheRead: 0.2,
+      cacheWrite: 4,
+    });
+    assert.deepEqual(k3_2Flash.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+    assert.equal(k3_256k.name, "Kimi K3-256K");
+    assert.equal(k3_1Pro.name, "Kimi K3.1 Pro");
+    assert.equal(k3_1ProHighSpeed.name, "Kimi K3.1 Pro Highspeed");
+    assert.equal(k3_2Flash.name, "Kimi K3.2 Flash");
+  });
+
+  it("keeps k3.1-pro-highspeed pricing when modelDisplay contains Highspeed", () => {
+    const base = buildKimiModelFromConfig(DEFAULT_KIMI_CODE_CONFIG.model, "k3.1-pro-highspeed");
+    const updated = applyKimiOAuthExtrasToModel(base, {
+      modelDisplay: "Kimi K3.1 Pro Highspeed",
+    });
+
+    assert.deepEqual(updated.cost, { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4 });
   });
 });
 
