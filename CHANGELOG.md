@@ -6,6 +6,14 @@
 
 - Oh My Pi (omp) 19+ support. `/kimi-settings` now uses the portable selector and input dialogs shared by Pi and omp, and tool renderers use host-neutral ANSI text utilities instead of the removed legacy TUI component API.
 
+### Fixed
+
+- A Kimi 401 of the form `k3-256k supports only 256K context` is treated as context overflow, not an auth failure — including the flattened `401 {json}` / `401: {json}` shapes pi-ai actually emits. Extra text (`Upgrade your plan…`) still stays a login failure (upstream kimi-code #7269).
+- A spent Kimi plan is hard quota exhaustion on HTTP 403 usage-limit phrasing **or** `exceeded_current_quota_error` (429 or 403). A 401 that only mentions usage limits stays a login failure (upstream kimi-code #6838).
+- Boolean JSON Schema property schemas (`true` / `false`, as emitted by schemars) are rewritten to `{}` or dropped before the request — including inside `$defs` / `definitions`, pruning dropped names from `required`, and covering mid-conversation tool additions — so Kimi no longer 400s the whole session (upstream kimi-code #6858).
+- OpenAI-completions `compat` flags now match pi-ai's K3-style vs non-effort split (including `supportsDeveloperRole: false`): `kimi-for-coding` and K3 effort models get K3-style compat flags (including mid-conversation tool additions and `requiresReasoningContentOnAssistantMessages`); non-effort models (`kimi-for-coding-highspeed`, `k3.2-flash`) do not (they 400 on tool-bearing mid-convo system messages). Discovery metadata without `supportEfforts` wins over the K3 id heuristic, and omitting `options.reasoning` no longer sends an unrequested `thinking: { type: "disabled" }`.
+- Discovered `wireModelId` is rewritten for every selected model, not only `kimi-for-coding`.
+
 ## [0.6.14] - 2026-11-15
 
 ### Changed

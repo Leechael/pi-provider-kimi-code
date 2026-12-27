@@ -186,6 +186,7 @@ import {
   normalizeKimiBaseV1,
 } from "./constants.ts";
 import { getCommonHeaders } from "./device.ts";
+import { isKimiContextOverflowMessage } from "./errors.ts";
 import { type KimiOAuthCredentials, discoverKimiModelMetadata } from "./models.ts";
 
 // =============================================================================
@@ -735,6 +736,8 @@ export function isKimiAuthErrorMessage(message: unknown): boolean {
     text.includes("current plan supports only kimi-k3 up to 256k context") ||
     text.includes("current subscription does not have access to kimi-for-coding-highspeed");
   if (isMembershipPermissionError) return false;
+  // Model-window 401s must not trigger OAuth refresh (upstream #7269).
+  if (isKimiContextOverflowMessage(message)) return false;
   return (
     /\b401\b/.test(text) ||
     text.includes("unauthorized") ||
