@@ -25,8 +25,39 @@ export interface UsageFormatOptions {
   timeZone?: string;
 }
 
+export interface KimiUsageQuotaItem {
+  label: string;
+  ratio?: number;
+  percent?: number;
+  usedOnly?: number;
+  resetText?: string;
+  detail?: string;
+}
+
+export interface KimiExtraUsageData {
+  monthlyUsedText: string;
+  monthlyLimitText: string;
+  balanceText: string;
+  hasMonthlyLimit: boolean;
+  ratio?: number;
+  percent?: number;
+}
+
+export interface KimiUsageData {
+  quotas: KimiUsageQuotaItem[];
+  extraUsage?: KimiExtraUsageData;
+}
+
 export interface KimiUsageSnapshot {
   summary: string;
+  data?: KimiUsageData;
+  error?: string;
+}
+
+export interface KimiUserInfoSnapshot {
+  summary: string;
+  info?: KimiUserInfo;
+  error?: string;
 }
 
 interface BoosterWalletInfo {
@@ -243,6 +274,112 @@ export function parseUsageRow(value: unknown, fallbackLabel: string): UsageRow |
   };
 }
 
+function buildExtraUsageData(info: BoosterWalletInfo): KimiExtraUsageData {
+  const hasMonthlyLimit = info.monthlyChargeLimitEnabled && info.monthlyChargeLimitCents > 0n;
+  let ratio: number | undefined;
+  let percent: number | undefined;
+  if (hasMonthlyLimit) {
+    const used =
+      info.monthlyUsedCents < info.monthlyChargeLimitCents
+        ? info.monthlyUsedCents
+        : info.monthlyChargeLimitCents;
+    percent = Number(
+      (used * 100n + info.monthlyChargeLimitCents / 2n) / info.monthlyChargeLimitCents,
+    );
+    ratio = Number((used * 1000n) / info.monthlyChargeLimitCents) / 1000;
+  }
+  return {
+    monthlyUsedText: formatCurrency(info.monthlyUsedCents, info.currency),
+    monthlyLimitText: hasMonthlyLimit
+      ? formatCurrency(info.monthlyChargeLimitCents, info.currency)
+      : "Unlimited",
+    balanceText: formatCurrency(info.balanceCents, info.currency),
+    hasMonthlyLimit,
+    ...(ratio !== undefined ? { ratio } : {}),
+    ...(percent !== undefined ? { percent } : {}),
+  };
+}
+
+export function parseUsageData(
+  payload: unknown,
+  options: UsageFormatOptions = {},
+): KimiUsageData | null {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+    return null;
+  }
+
+  const record = payload as Record<string, unknown>;
+  const quotas: KimiUsageQuotaItem[] = [];
+
+  const quotaWindows = parseQuotaWindows(record);
+  const hasQuotaRows = QUOTA_WINDOWS.some(([key]) => quotaWindows.has(key));
+  if (hasQuotaRows) {
+    for (const [key, label] of QUOTA_WINDOWS) {
+      const entry = quotaWindows.get(key);
+      if (!entry) continue;
+      const ratio = clampRatio(entry.usedRatio);
+      const percent = Math.min(100, Math.max(0, Math.round(ratio * 100)));
+      const resetText = formatResetLine(entry.resetTime, options) ?? undefined;
+      const detail =
+        key === "limit_month_total" ? formatMonthlyBreakdown(entry, quotaWindows) : undefined;
+      quotas.push({
+        label,
+        ratio,
+        percent,
+        ...(resetText ? { resetText } : {}),
+        ...(detail ? { detail } : {}),
+      });
+    }
+  }
+
+  const summary = hasQuotaRows ? null : parseUsageRow(record.usage, "Current week");
+  if (summary) {
+    quotas.push(toQuotaItem({ ...summary, label: normalizeUsageLabel(summary.label) }, options));
+  }
+
+  if (!hasQuotaRows && Array.isArray(record.limits)) {
+    for (const [index, item] of record.limits.entries()) {
+      const itemRecord =
+        typeof item === "object" && item !== null && !Array.isArray(item)
+          ? (item as Record<string, unknown>)
+          : undefined;
+      const detail = itemRecord ? (itemRecord.detail ?? itemRecord) : item;
+      const fallbackLabel = itemRecord
+        ? formatWindowLabel(
+            itemRecord.window,
+            index === 0 ? "Current 5h window" : `Limit #${index + 1}`,
+          )
+        : index === 0
+          ? "Current 5h window"
+          : `Limit #${index + 1}`;
+      const row = parseUsageRow(detail, fallbackLabel);
+      if (row) quotas.push(toQuotaItem(row, options));
+    }
+  }
+
+  const extra = parseBoosterWallet(record.boosterWallet);
+  return {
+    quotas,
+    ...(extra ? { extraUsage: buildExtraUsageData(extra) } : {}),
+  };
+}
+
+function toQuotaItem(row: UsageRow, options: UsageFormatOptions): KimiUsageQuotaItem {
+  if (row.limit <= 0) {
+    return { label: row.label, usedOnly: row.used };
+  }
+  const used = Math.max(0, Math.min(row.used, row.limit));
+  const ratio = used / row.limit;
+  const percent = Math.round(ratio * 100);
+  const resetText = formatResetLine(row.resetTime, options) ?? undefined;
+  return {
+    label: row.label,
+    ratio,
+    percent,
+    ...(resetText ? { resetText } : {}),
+  };
+}
+
 export function parseUsageSummary(payload: unknown, options: UsageFormatOptions = {}): string {
   if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
     return "Usage: unavailable";
@@ -443,19 +580,21 @@ interface KimiSnapshotOptions {
   refreshOnUnauthorized?: boolean;
 }
 
-interface KimiSnapshotEndpoint {
+interface KimiSnapshotEndpoint<TSnapshot extends { summary: string; error?: string }> {
   prefix: string;
   request: (token: string, signal: AbortSignal) => Promise<Response>;
-  summarize: (payload: unknown) => string;
+  fromPayload: (payload: unknown) => TSnapshot;
+  fromError: (summary: string, error: string) => TSnapshot;
 }
 
-async function fetchKimiSnapshot(
-  endpoint: KimiSnapshotEndpoint,
+async function fetchKimiSnapshot<TSnapshot extends { summary: string; error?: string }>(
+  endpoint: KimiSnapshotEndpoint<TSnapshot>,
   options: KimiSnapshotOptions = {},
-): Promise<KimiUsageSnapshot> {
+): Promise<TSnapshot> {
   const token = options.token ?? getKimiUsageToken();
   if (!token) {
-    return { summary: `${endpoint.prefix}: missing credentials. Run /login kimi-coding.` };
+    const error = "missing credentials. Run /login kimi-coding.";
+    return endpoint.fromError(`${endpoint.prefix}: ${error}`, error);
   }
 
   const controller = new AbortController();
@@ -467,13 +606,15 @@ async function fetchKimiSnapshot(
       if (refreshed) response = await endpoint.request(refreshed, controller.signal);
     }
     if (!response.ok) {
-      return { summary: `${endpoint.prefix}: fetch failed (${response.status})` };
+      const error = `fetch failed (${response.status})`;
+      return endpoint.fromError(`${endpoint.prefix}: ${error}`, error);
     }
     const payload = (await response.json()) as unknown;
-    return { summary: endpoint.summarize(payload) };
+    return endpoint.fromPayload(payload);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return { summary: `${endpoint.prefix}: fetch failed (${message})` };
+    const detail = `fetch failed (${message})`;
+    return endpoint.fromError(`${endpoint.prefix}: ${detail}`, detail);
   } finally {
     clearTimeout(timeout);
   }
@@ -482,8 +623,17 @@ async function fetchKimiSnapshot(
 export async function fetchKimiUsageSnapshot(
   options: KimiSnapshotOptions = {},
 ): Promise<KimiUsageSnapshot> {
-  return fetchKimiSnapshot(
-    { prefix: "Usage", request: fetchKimiUsage, summarize: parseUsageSummary },
+  return fetchKimiSnapshot<KimiUsageSnapshot>(
+    {
+      prefix: "Usage",
+      request: fetchKimiUsage,
+      fromPayload: (payload) => {
+        const summary = parseUsageSummary(payload);
+        const data = parseUsageData(payload);
+        return data ? { summary, data } : { summary, error: "unavailable" };
+      },
+      fromError: (summary, error) => ({ summary, error }),
+    },
     options,
   );
 }
@@ -559,15 +709,17 @@ function fetchKimiUserInfo(token: string, signal: AbortSignal): Promise<Response
 
 export async function fetchKimiUserInfoSnapshot(
   options: KimiSnapshotOptions = {},
-): Promise<KimiUsageSnapshot> {
-  return fetchKimiSnapshot(
+): Promise<KimiUserInfoSnapshot> {
+  return fetchKimiSnapshot<KimiUserInfoSnapshot>(
     {
       prefix: "Account",
       request: fetchKimiUserInfo,
-      summarize: (payload) => {
+      fromPayload: (payload) => {
         const info = parseKimiUserInfo(payload);
-        return info ? formatKimiUserInfo(info) : "Account: malformed response";
+        if (!info) return { summary: "Account: malformed response", error: "malformed response" };
+        return { summary: formatKimiUserInfo(info), info };
       },
+      fromError: (summary, error) => ({ summary, error }),
     },
     options,
   );
