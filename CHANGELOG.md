@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- `/kimi-settings` usage display now matches upstream `kimi-code`: plan quota percentages use `Math.round` instead of `Math.ceil`, the monthly `kimi X% · code Y%` breakdown is always shown when `limit_month_total` is present (defaulting missing `limit_month_code` to `0` and computing the remainder from unrounded ratios), past or current `reset_time` values render `Reset`, and zero-amount (`balance.amount <= 0`) booster wallets are omitted while depleted wallets (`amount > 0`, `amountLeft: 0`) still render `Balance: $0.00`.
+
 ## [0.6.15] - 2026-12-27
 
 ### Added
